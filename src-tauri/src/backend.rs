@@ -15,7 +15,7 @@ use ts_localapi::{
     EndpointKind, FileTarget, IpnState, LocalApiClient, LoginProfile, MaskedPrefs, PinSet,
     PinSetRequest, PingResult, PingType, PinnedDevice, PinnedExitNode, Prefs, ServeConfig,
     StartOptions, Status, SuggestedExitNode, TkaStatus, WaitingFile, WhoIsResponse,
-    auto_select_endpoint, decode_dns_query_bytes, discover_endpoints, notify_opt,
+    decode_dns_query_bytes, discover_endpoints, notify_opt,
 };
 
 use crate::config::AppConfig;
@@ -501,6 +501,7 @@ fn parse_ping_type(s: &str) -> PingType {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn refresh_all(
     client: &LocalApiClient,
     app: &AppHandle,
@@ -509,6 +510,7 @@ async fn refresh_all(
     tray_state: &Arc<TrayState>,
     auto_receive: bool,
     download_dir: &Path,
+    include_slow: bool,
 ) -> anyhow::Result<()> {
     let (
         status_res,
@@ -551,7 +553,13 @@ async fn refresh_all(
         client.drive_shares(),
         client.services(),
         client.appc_route_info(),
-        client.update_check(),
+        async {
+            if include_slow {
+                Some(client.update_check().await)
+            } else {
+                None
+            }
+        },
         client.cert_domains(),
         client.tka_status(),
         client.syspolicy(None),
@@ -629,7 +637,7 @@ async fn refresh_all(
         if let Ok(appc) = appc_res {
             s.appc_routes = Some(appc);
         }
-        if let Ok(upd) = upd_res {
+        if let Some(Ok(upd)) = upd_res {
             s.update_info = Some(upd);
         }
         if let Ok(certs) = certs_res {
@@ -708,7 +716,23 @@ async fn backend_loop(
             Some(override_str.trim())
         };
         let endpoints = discover_endpoints(explicit);
-        let selected = auto_select_endpoint(explicit);
+        let selected = if explicit.is_some() {
+            endpoints
+                .iter()
+                .find(|c| c.kind == EndpointKind::Custom && c.available)
+                .cloned()
+                .ok_or_else(|| ts_localapi::LocalApiError::PipeNotFound {
+                    checked: vec![explicit.unwrap_or("").to_string()],
+                })
+        } else {
+            endpoints
+                .iter()
+                .find(|c| c.available)
+                .cloned()
+                .ok_or_else(|| ts_localapi::LocalApiError::PipeNotFound {
+                    checked: endpoints.iter().map(|c| c.path.clone()).collect(),
+                })
+        };
 
         match selected {
             Ok(candidate) => {
@@ -827,7 +851,7 @@ async fn backend_loop(
         &bus_err_tx,
         &refresh_req_tx,
     ) {
-        let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await;
+        let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
         current_client = Some(c);
         watch_stop_tx = Some(tx);
     }
@@ -839,7 +863,7 @@ async fn backend_loop(
         tokio::select! {
             _ = tick.tick() => {
                 if let Some(c) = &current_client {
-                    if let Err(e) = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await {
+                    if let Err(e) = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, false).await {
                         tracing::warn!("refresh_all failed: {e}");
                         if let Some(tx) = watch_stop_tx.take() {
                             let _ = tx.send(true);
@@ -853,14 +877,14 @@ async fn backend_loop(
                         emit_and_sync(&app, &snap, &cfg, &tray_state);
                     }
                 } else if let Some((c, tx)) = connect_and_watch(&socket_override, &app, &snap, &cfg, &tray_state, &bus_err_tx, &refresh_req_tx) {
-                    let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await;
+                    let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
                     current_client = Some(c);
                     watch_stop_tx = Some(tx);
                 }
             }
             Some(()) = refresh_req_rx.recv() => {
                 if let Some(c) = &current_client {
-                    let _ = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await;
+                    let _ = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, false).await;
                 }
             }
             Some(err_msg) = bus_err_rx.recv() => {
@@ -981,7 +1005,7 @@ async fn backend_loop(
                         current_client = None;
                         if let Some((c, tx)) = connect_and_watch(&socket_override, &app, &snap, &cfg, &tray_state, &bus_err_tx, &refresh_req_tx) {
                             let path_label = c.pipe_path().to_string();
-                            let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await;
+                            let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
                             current_client = Some(c);
                             watch_stop_tx = Some(tx);
                             set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Success, format!("Connected: {path_label}"));
@@ -993,11 +1017,11 @@ async fn backend_loop(
                     BackendCommand::RefreshAll => {
                         spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
                         if let Some(c) = &current_client {
-                            if let Err(e) = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await {
+                            if let Err(e) = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await {
                                 set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, e.to_string());
                             }
                         } else if let Some((c, tx)) = connect_and_watch(&socket_override, &app, &snap, &cfg, &tray_state, &bus_err_tx, &refresh_req_tx) {
-                            let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir).await;
+                            let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
                             current_client = Some(c);
                             watch_stop_tx = Some(tx);
                         }
@@ -1043,12 +1067,12 @@ async fn handle_daemon_cmd(
         BackendCommand::Connect => {
             let r = c.edit_prefs(&MaskedPrefs::want_running(true)).await.map(|_| ()).map_err(Into::into);
             report(r, None);
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::Disconnect => {
             let r = c.edit_prefs(&MaskedPrefs::want_running(false)).await.map(|_| ()).map_err(Into::into);
             report(r, None);
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::LoginInteractive => {
             let r = c.login_interactive().await.map_err(Into::into);
@@ -1091,22 +1115,22 @@ async fn handle_daemon_cmd(
             }
             .await;
             report(res, Some("Connection started"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::Logout => {
             let r = c.logout().await.map_err(Into::into);
             report(r, Some("Logged out"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ResetAuth => {
             let r = c.reset_auth().await.map_err(Into::into);
             report(r, Some("Auth state reset"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SetExpirySooner(ts) => {
             let r = c.set_expiry_sooner(ts).await.map_err(Into::into);
             report(r, Some("Key expiry updated"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::DisconnectControl => {
             let r = c.disconnect_control().await.map_err(Into::into);
@@ -1125,17 +1149,17 @@ async fn handle_daemon_cmd(
         BackendCommand::AddProfile => {
             let r = c.add_profile().await.map_err(Into::into);
             report(r, Some("New profile created"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SwitchProfile(id) => {
             let r = c.switch_profile(&id).await.map_err(Into::into);
             report(r, Some("Switched profile"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::DeleteProfile(id) => {
             let r = c.delete_profile(&id).await.map_err(Into::into);
             report(r, Some("Profile deleted"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::TogglePinDevice(id) => {
             let mut pins = snap.read().unwrap().pins.clone();
@@ -1170,28 +1194,28 @@ async fn handle_daemon_cmd(
         BackendCommand::SetExitNode(id) => {
             let r = c.edit_prefs(&MaskedPrefs::exit_node_id(id)).await.map(|_| ()).map_err(Into::into);
             report(r, Some("Exit node updated"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SetExitNodeIp(ip) => {
             let r = c.edit_prefs(&MaskedPrefs::exit_node_ip(ip)).await.map(|_| ()).map_err(Into::into);
             report(r, Some("Exit node IP updated"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SetAutoExitNode(enabled) => {
             let expr = if enabled { "any" } else { "" };
             let r = c.edit_prefs(&MaskedPrefs::auto_exit_node(expr)).await.map(|_| ()).map_err(Into::into);
             report(r, Some(if enabled { "Auto exit node enabled" } else { "Auto exit node disabled" }));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ToggleExitNodeEnabled(enabled) => {
             let r = c.set_use_exit_node_enabled(enabled).await.map_err(Into::into);
             report(r, None);
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ClearExitNode => {
             let r = c.edit_prefs(&MaskedPrefs::clear_exit_node()).await.map(|_| ()).map_err(Into::into);
             report(r, Some("Exit node disabled"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SuggestExitNode => match c.suggest_exit_node().await {
             Ok(sug) => {
@@ -1246,7 +1270,7 @@ async fn handle_daemon_cmd(
         BackendCommand::SetAllowLanAccess(val) => {
             let r = c.edit_prefs(&MaskedPrefs::exit_node_allow_lan_access(val)).await.map(|_| ()).map_err(Into::into);
             report(r, None);
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SetAdvertiseExitNode(enable) => {
             let current_routes = snap.read().unwrap().prefs.as_ref().map(|p| p.subnet_routes()).unwrap_or_default();
@@ -1257,7 +1281,7 @@ async fn handle_daemon_cmd(
             }
             let r = c.edit_prefs(&MaskedPrefs::advertise_routes(next)).await.map(|_| ()).map_err(Into::into);
             report(r, Some(if enable { "Advertising exit node" } else { "Stopped advertising exit node" }));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::SetAdvertiseRoutes(subnet_routes) => {
             let adv_exit = snap.read().unwrap().prefs.as_ref().is_some_and(|p| p.is_advertising_exit_node());
@@ -1272,24 +1296,24 @@ async fn handle_daemon_cmd(
             }
             let r = c.edit_prefs(&MaskedPrefs::advertise_routes(next)).await.map(|_| ()).map_err(Into::into);
             report(r, Some("Advertised routes updated"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::PatchPrefs(mp) => {
             let r = c.edit_prefs(&mp).await.map(|_| ()).map_err(Into::into);
             report(r, None);
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ApplyServeConfig(sc) => {
             let etag = snap.read().unwrap().serve_etag.clone();
             let r = c.set_serve_config(&sc, etag.as_deref()).await.map_err(Into::into);
             report(r, Some("Serve config updated"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ResetServeConfig => {
             let etag = snap.read().unwrap().serve_etag.clone();
             let r = c.set_serve_config(&ServeConfig::default(), etag.as_deref()).await.map_err(Into::into);
             report(r, Some("Serve config reset"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::QueryFunnelFeature => match c.query_feature("funnel").await {
             Ok(v) => {
@@ -1304,17 +1328,17 @@ async fn handle_daemon_cmd(
         BackendCommand::DriveAddShare { name, path } => {
             let r = c.drive_set_share(&DriveShare { name, path, as_user: String::new() }).await.map_err(Into::into);
             report(r, Some("Share added"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::DriveRenameShare { old_name, new_name } => {
             let r = c.drive_rename_share(&old_name, &new_name).await.map_err(Into::into);
             report(r, Some("Share renamed"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::DriveRemoveShare(name) => {
             let r = c.drive_remove_share(&name).await.map_err(Into::into);
             report(r, Some("Share removed"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::PingPeer { ip, ping_type, size } => {
             let pt = parse_ping_type(&ping_type);
@@ -1463,7 +1487,7 @@ async fn handle_daemon_cmd(
         BackendCommand::TkaSignNode(node_key) => {
             let r = c.tka_sign(&node_key).await.map_err(Into::into);
             report(r, Some("Node signed"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::ReloadSysPolicy => match c.reload_syspolicy(None).await {
             Ok(v) => {
@@ -1623,7 +1647,7 @@ async fn handle_daemon_cmd(
                             let _ = c.delete_waiting_file(&name).await;
                         }
                         set_toast(&a_bg, &s_bg, &c_bg, &t_bg, ToastKind::Success, format!("Saved: {}", dest.display()));
-                        let _ = refresh_all(&c, &a_bg, &s_bg, &c_bg, &t_bg, auto_receive, &dest_root).await;
+                        let _ = refresh_all(&c, &a_bg, &s_bg, &c_bg, &t_bg, auto_receive, &dest_root, false).await;
                     }
                     Err(e) => set_toast(&a_bg, &s_bg, &c_bg, &t_bg, ToastKind::Error, format!("Download failed: {e}")),
                 }
@@ -1632,7 +1656,7 @@ async fn handle_daemon_cmd(
         BackendCommand::DeleteWaitingFile(name) => {
             let r = c.delete_waiting_file(&name).await.map_err(Into::into);
             report(r, Some("File deleted"));
-            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir).await;
+            let _ = refresh_all(&c, app, snap, cfg, tray_state, auto_receive, download_dir, false).await;
         }
         BackendCommand::GenerateBugReport(note) => {
             let n = if note.trim().is_empty() { None } else { Some(note.as_str()) };

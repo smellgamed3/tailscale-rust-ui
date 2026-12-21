@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
@@ -61,7 +61,8 @@ const DEFAULT_CONFIG: AppConfig = {
     socks5_addr: "",
     http_proxy_addr: "",
     wg_port: "",
-    windows_dev_mode: true,
+    socket_path: "",
+    windows_dev_mode: navigator.userAgent.includes("Windows"),
     no_logs_no_support: false,
   },
 };
@@ -76,15 +77,23 @@ export default function App() {
   const [pendingFiles, setPendingFiles] = useState<string[]>([]);
   const [pingTarget, setPingTarget] = useState("");
   const [visibleToast, setVisibleToast] = useState<ToastMessage | null>(null);
+  const lastToastIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     api.getConfig().then(setConfig).catch(() => {});
-    api.getSnapshot().then(setSnap).catch(() => {});
+    api.getSnapshot().then((initial) => {
+      setSnap(initial);
+      if (initial.toast) {
+        lastToastIdRef.current = initial.toast.id;
+      }
+    }).catch(() => {});
 
     const unlistenSnap = listen<BackendSnapshot>("ts://snapshot", (event) => {
       setSnap(event.payload);
-      if (event.payload.toast) {
-        setVisibleToast(event.payload.toast);
+      const toast = event.payload.toast;
+      if (toast && toast.id !== lastToastIdRef.current) {
+        lastToastIdRef.current = toast.id;
+        setVisibleToast(toast);
       }
     });
 
@@ -257,7 +266,6 @@ export default function App() {
         {tab === "diagnostics" && (
           <Diagnostics
             snap={snap}
-            config={config}
             lang={lang}
             pingTarget={pingTarget}
             setPingTarget={setPingTarget}
@@ -266,7 +274,9 @@ export default function App() {
 
         {visibleToast && (
           <div
-            className={`fixed right-5 bottom-5 z-40 rounded-lg border bg-[var(--card)] px-4 py-2.5 text-xs font-medium shadow-xl ${
+            onClick={() => setVisibleToast(null)}
+            title={tr(lang, "点击关闭", "Click to dismiss")}
+            className={`fixed right-5 bottom-5 z-40 cursor-pointer rounded-lg border bg-[var(--card)] px-4 py-2.5 text-xs font-medium shadow-xl ${
               visibleToast.kind === "success"
                 ? "border-emerald-500 text-emerald-400"
                 : visibleToast.kind === "error"

@@ -1,21 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { Badge, Button, Card, CopyChip, Input, PageHeader } from "../components/ui";
 import { tr } from "../i18n";
-import type { AppConfig, BackendSnapshot, Lang } from "../types";
+import type { BackendSnapshot, Lang } from "../types";
 
 type Sub = "network" | "dns" | "security" | "metrics";
 
 export function Diagnostics({
   snap,
-  config,
   lang,
   pingTarget,
   setPingTarget,
 }: {
   snap: BackendSnapshot;
-  config: AppConfig;
   lang: Lang;
   pingTarget: string;
   setPingTarget: (v: string) => void;
@@ -37,14 +35,28 @@ export function Diagnostics({
   const [debugSecs, setDebugSecs] = useState("60");
   const [bugNote, setBugNote] = useState("");
 
+  useEffect(() => {
+    const selfDns = snap.status?.Self?.DNSName?.replace(/\.$/, "") ?? "";
+    if (selfDns) {
+      setDnsName((prev) => prev || selfDns);
+      setCertDomain((prev) => prev || selfDns);
+    }
+  }, [snap.status?.Self?.DNSName]);
+
+  useEffect(() => {
+    if (snap.last_whois?.addr) {
+      setWhoisAddr(snap.last_whois.addr);
+    }
+  }, [snap.last_whois?.addr]);
+
   const downloadCert = async (kind: "cert" | "key" | "pair") => {
     if (!certDomain.trim()) return;
     const dir = await open({ directory: true, multiple: false });
-    const save_dir = typeof dir === "string" ? dir : config.taildrop_download_dir;
+    if (typeof dir !== "string") return;
     api.runCommand("fetch_cert", {
       domain: certDomain.trim(),
       kind,
-      save_dir,
+      save_dir: dir,
     });
   };
 

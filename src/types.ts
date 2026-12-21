@@ -43,6 +43,7 @@ export interface DaemonLauncherConfig {
   socks5_addr: string;
   http_proxy_addr: string;
   wg_port: string;
+  socket_path?: string;
   windows_dev_mode: boolean;
   no_logs_no_support: boolean;
 }

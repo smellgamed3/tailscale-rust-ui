@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { Badge, Button, Card, CheckRow, Input, Modal, PageHeader } from "../components/ui";
 import { tr } from "../i18n";
@@ -33,6 +33,21 @@ export function Accounts({
   const [consoleUrl, setConsoleUrl] = useState(
     controlUrl ? config.admin_console_urls[controlUrl] ?? "" : "",
   );
+  const controlTouchedRef = useRef(false);
+  const consoleTouchedRef = useRef(false);
+
+  useEffect(() => {
+    if (controlTouchedRef.current || controlUrl) return;
+    const candidate =
+      config.saved_headscale_urls[0] ||
+      (isCustomControlUrl(snap.prefs?.ControlURL) ? snap.prefs?.ControlURL ?? "" : "");
+    if (candidate) {
+      setControlUrl(candidate);
+      if (!consoleTouchedRef.current && !consoleUrl && config.admin_console_urls[candidate]) {
+        setConsoleUrl(config.admin_console_urls[candidate]);
+      }
+    }
+  }, [config.saved_headscale_urls, config.admin_console_urls, snap.prefs?.ControlURL]);
   const [newProfile, setNewProfile] = useState(true);
   const [corpDns, setCorpDns] = useState(true);
   const [routeAll, setRouteAll] = useState(true);
@@ -183,7 +198,10 @@ export function Accounts({
           <span className="text-xs text-[var(--muted)]">Control URL</span>
           <Input
             value={controlUrl}
-            onChange={setControlUrl}
+            onChange={(v) => {
+              controlTouchedRef.current = true;
+              setControlUrl(v);
+            }}
             placeholder="https://headscale.example.com"
             className="w-full max-w-md"
           />
@@ -216,7 +234,10 @@ export function Accounts({
           </span>
           <Input
             value={consoleUrl}
-            onChange={setConsoleUrl}
+            onChange={(v) => {
+              consoleTouchedRef.current = true;
+              setConsoleUrl(v);
+            }}
             placeholder="https://headplane.example.com"
             className="w-full max-w-md"
           />
@@ -230,6 +251,8 @@ export function Accounts({
                 key={u}
                 size="sm"
                 onClick={() => {
+                  controlTouchedRef.current = true;
+                  consoleTouchedRef.current = true;
                   setControlUrl(u);
                   setConsoleUrl(config.admin_console_urls[u] ?? "");
                 }}

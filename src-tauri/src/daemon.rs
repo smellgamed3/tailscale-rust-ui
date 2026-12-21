@@ -34,6 +34,8 @@ pub struct DaemonLauncherConfig {
     pub socks5_addr: String,
     pub http_proxy_addr: String,
     pub wg_port: String,
+    #[serde(default)]
+    pub socket_path: String,
     pub windows_dev_mode: bool,
     pub no_logs_no_support: bool,
 }
@@ -47,6 +49,7 @@ impl Default for DaemonLauncherConfig {
             socks5_addr: String::new(),
             http_proxy_addr: String::new(),
             wg_port: String::new(),
+            socket_path: String::new(),
             windows_dev_mode: cfg!(windows),
             no_logs_no_support: false,
         }
@@ -74,6 +77,9 @@ impl DaemonLauncherConfig {
         if !self.wg_port.trim().is_empty() {
             args.push(format!("--port={}", self.wg_port.trim()));
         }
+        if !self.socket_path.trim().is_empty() {
+            args.push(format!("--socket={}", self.socket_path.trim()));
+        }
         #[cfg(windows)]
         if self.windows_dev_mode {
             args.push("--windows-mode=dev".to_string());
@@ -98,32 +104,84 @@ impl DaemonLauncherConfig {
     }
 }
 
+fn find_next_flag_boundary(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b' ' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            let next = bytes.get(i + 2).copied();
+            if let Some(b) = next {
+                if b.is_ascii_alphabetic() {
+                    return Some(i);
+                }
+                if b == b'-'
+                    && bytes
+                        .get(i + 3)
+                        .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(not(windows), test))]
+fn extract_exe_from_cmdline(cmdline: &str) -> &str {
+    let trimmed = cmdline.trim();
+    if let Some(end) = find_next_flag_boundary(trimmed) {
+        trimmed[..end].trim()
+    } else {
+        trimmed
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn is_daemon_cmdline(cmdline: &str) -> bool {
+    let exe = extract_exe_from_cmdline(cmdline);
+    let base = Path::new(exe).file_name().and_then(|n| n.to_str());
+    base == Some("tailscaled") || exe.contains("IPNExtension")
+}
+
 fn extract_flag_value(cmdline: &str, flag: &str) -> String {
+    let parse_rest = |rest: &str| -> String {
+        if let Some(stripped) = rest.strip_prefix('"') {
+            return stripped.split('"').next().unwrap_or("").trim().to_string();
+        }
+        if let Some(stripped) = rest.strip_prefix('\'') {
+            return stripped.split('\'').next().unwrap_or("").trim().to_string();
+        }
+        if let Some(end) = find_next_flag_boundary(rest) {
+            return rest[..end].trim().to_string();
+        }
+        rest.trim().to_string()
+    };
+
     let needle = format!("{flag}=");
     if let Some(pos) = cmdline.find(&needle) {
-        let rest = &cmdline[pos + needle.len()..];
-        if let Some(stripped) = rest.strip_prefix('"') {
-            return stripped.split('"').next().unwrap_or("").to_string();
-        }
-        return rest.split_whitespace().next().unwrap_or("").to_string();
+        return parse_rest(&cmdline[pos + needle.len()..]);
     }
     let needle_space = format!("{flag} ");
     if let Some(pos) = cmdline.find(&needle_space) {
-        let rest = cmdline[pos + needle_space.len()..].trim_start();
-        if let Some(stripped) = rest.strip_prefix('"') {
-            return stripped.split('"').next().unwrap_or("").to_string();
-        }
-        return rest.split_whitespace().next().unwrap_or("").to_string();
+        return parse_rest(cmdline[pos + needle_space.len()..].trim_start());
     }
     String::new()
 }
 
 fn parse_process_info(pid: u32, exe_path: String, cl: String) -> DaemonProcessInfo {
+    let statedir = {
+        let sd = extract_flag_value(&cl, "--statedir");
+        if sd.is_empty() {
+            extract_flag_value(&cl, "--state")
+        } else {
+            sd
+        }
+    };
     DaemonProcessInfo {
         pid,
         exe_path,
         tun_mode: extract_flag_value(&cl, "--tun"),
-        statedir: extract_flag_value(&cl, "--statedir"),
+        statedir,
         socks5_server: extract_flag_value(&cl, "--socks5-server"),
         http_proxy: extract_flag_value(&cl, "--outbound-http-proxy-listen"),
         wg_port: extract_flag_value(&cl, "--port"),
@@ -197,13 +255,13 @@ pub fn inspect_daemon_processes() -> Vec<DaemonProcessInfo> {
             continue;
         };
         let cmd = cmd.trim();
-        if !cmd.contains("tailscaled") && !cmd.contains("IPNExtension") {
+        if !is_daemon_cmdline(cmd) {
             continue;
         }
         let Ok(pid) = pid_s.parse::<u32>() else {
             continue;
         };
-        let exe_path = cmd.split_whitespace().next().unwrap_or("").to_string();
+        let exe_path = extract_exe_from_cmdline(cmd).to_string();
         list.push(parse_process_info(pid, exe_path, cmd.to_string()));
     }
     list
@@ -360,4 +418,32 @@ pub fn launch_rdp(target: &str) -> anyhow::Result<()> {
         Command::new("xdg-open").arg(format!("rdp://{t}")).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mini_daemon_and_reject_ui_process() {
+        let mini_cmd = "/opt/homebrew/bin/tailscaled --tun=userspace-networking --state=/Users/gis/Library/Application Support/tailscale/tailscaled.state --socket=/Users/gis/Library/Application Support/tailscale/tailscaled.sock --no-logs-no-support";
+        assert!(is_daemon_cmdline(mini_cmd));
+        let info = parse_process_info(53336, extract_exe_from_cmdline(mini_cmd).into(), mini_cmd.into());
+        assert_eq!(info.exe_path, "/opt/homebrew/bin/tailscaled");
+        assert_eq!(info.tun_mode, "userspace-networking");
+        assert_eq!(
+            info.statedir,
+            "/Users/gis/Library/Application Support/tailscale/tailscaled.state"
+        );
+        assert_eq!(
+            info.socket,
+            "/Users/gis/Library/Application Support/tailscale/tailscaled.sock"
+        );
+
+        let ui_cmd = "/Applications/Tailscale Rust UI.app/Contents/MacOS/tailscale-rust-ui --socket=/Users/gis/Library/Application Support/tailscale/tailscaled.sock";
+        assert!(!is_daemon_cmdline(ui_cmd));
+
+        let ipn_ext = "/Applications/Tailscale.app/Contents/PlugIns/IPNExtension.appex/Contents/MacOS/IPNExtension -AppleLanguages (en)";
+        assert!(is_daemon_cmdline(ipn_ext));
+    }
 }

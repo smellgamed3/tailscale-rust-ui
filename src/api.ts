@@ -11,6 +11,7 @@ export const api = {
     }),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  openPath: (path: string) => invoke<void>("open_path", { path }),
   openAdminConsole: () => invoke<void>("open_admin_console"),
   launchSsh: (target: string) => invoke<void>("launch_ssh", { target }),
   launchRdp: (target: string) => invoke<void>("launch_rdp", { target }),

@@ -71,7 +71,7 @@ export function FilesDrive({
         title={tr(lang, "文件与共享 (Taildrop / Taildrive)", "Files & Drive")}
         actions={
           subTab === "taildrop" ? (
-            <Button onClick={() => api.openUrl(config.taildrop_download_dir)}>
+            <Button onClick={() => api.openPath(config.taildrop_download_dir)}>
               {tr(lang, "打开下载目录", "Open Downloads")}
             </Button>
           ) : undefined

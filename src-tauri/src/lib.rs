@@ -62,6 +62,7 @@ pub fn run(initial_config: AppConfig, start_minimized: bool) {
             commands::run_command,
             commands::copy_text,
             commands::open_url,
+            commands::open_path,
             commands::open_admin_console,
             commands::launch_ssh,
             commands::launch_rdp,
@@ -69,6 +70,16 @@ pub fn run(initial_config: AppConfig, start_minimized: bool) {
             commands::get_autostart,
             commands::set_autostart,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app_handle, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+            {
+                show_main_window(_app_handle);
+            }
+        });
 }

@@ -70,6 +70,18 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn open_path(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Path is empty".to_string());
+    }
+    let _ = std::fs::create_dir_all(trimmed);
+    app.opener()
+        .open_path(trimmed, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn open_admin_console(app: AppHandle, handle: State<'_, BackendHandle>) -> Result<(), String> {
     let snap = handle.read();
     let url = handle

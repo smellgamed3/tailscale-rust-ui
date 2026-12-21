@@ -57,8 +57,29 @@ fn run_smoke_test(config: &AppConfig) -> anyhow::Result<()> {
     } else {
         Some(config.socket_override.as_str())
     };
+    let procs = tailscale_rust_ui_lib::daemon::inspect_daemon_processes();
+    let cli_path = tailscale_rust_ui_lib::daemon::find_tailscale_cli(&procs)
+        .map(|p| p.to_string_lossy().to_string());
+
     let summary = rt.block_on(async {
-        let candidate = ts_localapi::auto_select_endpoint(explicit)?;
+        let discovered = ts_localapi::discover_endpoints(explicit);
+        let candidate = if explicit.is_some() {
+            discovered
+                .iter()
+                .find(|c| c.kind == ts_localapi::EndpointKind::Custom && c.available)
+                .cloned()
+                .ok_or_else(|| ts_localapi::LocalApiError::PipeNotFound {
+                    checked: vec![explicit.unwrap_or("").to_string()],
+                })?
+        } else {
+            discovered
+                .iter()
+                .find(|c| c.available)
+                .cloned()
+                .ok_or_else(|| ts_localapi::LocalApiError::PipeNotFound {
+                    checked: discovered.iter().map(|c| c.path.clone()).collect(),
+                })?
+        };
         let endpoint = candidate
             .endpoint
             .unwrap_or_else(|| ts_localapi::Endpoint::from_path(&candidate.path));
@@ -67,10 +88,21 @@ fn run_smoke_test(config: &AppConfig) -> anyhow::Result<()> {
         let prefs = client.prefs().await?;
         let profiles = client.profiles().await?;
         let derp = client.derp_map().await?;
+        let pins = client.pins().await.unwrap_or_default();
+        let file_targets = client.file_targets().await.unwrap_or_default();
+        let waiting_files = client.waiting_files(None).await.unwrap_or_default();
+        let serve = client.serve_config().await.ok();
+        let tka = client.tka_status().await.ok();
+        let fwd = client.check_ip_forwarding().await.ok();
+        let _suggested = client.suggest_exit_node().await.ok();
+        let _dns_cfg = client.dns_config().await.ok();
         Ok::<serde_json::Value, anyhow::Error>(serde_json::json!({
             "ok": true,
             "endpoint": candidate.path,
             "endpoint_kind": format!("{:?}", candidate.kind),
+            "discovered_endpoints": discovered,
+            "daemon_processes": procs,
+            "tailscale_cli_path": cli_path,
             "version": status.version,
             "backend_state": status.backend_state,
             "tun": status.tun,
@@ -80,12 +112,21 @@ fn run_smoke_test(config: &AppConfig) -> anyhow::Result<()> {
             "peer_count": status.peer.len(),
             "profile_count": profiles.len(),
             "derp_region_count": derp.regions.len(),
+            "file_target_count": file_targets.len(),
+            "waiting_file_count": waiting_files.len(),
+            "serve_rule_count": serve.as_ref().map(|s| s.config.rule_count()).unwrap_or(0),
+            "tka_enabled": tka.as_ref().map(|t| t.enabled),
+            "ip_forwarding_warning": fwd.as_ref().map(|f| f.warning.clone()).unwrap_or_default(),
+            "pins_count": pins.devices.len() + pins.exit_nodes.len() + pins.services.len(),
         }))
     })?;
 
+    let json = serde_json::to_string_pretty(&summary)?;
     let out_path = AppConfig::config_dir().join("smoke-test.json");
     let _ = std::fs::create_dir_all(AppConfig::config_dir());
-    std::fs::write(&out_path, serde_json::to_string_pretty(&summary)?)?;
+    std::fs::write(&out_path, &json)?;
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{json}\n").as_bytes());
+    let _ = std::io::Write::flush(&mut std::io::stdout());
     tracing::info!("Smoke test passed: {}", out_path.display());
     Ok(())
 }

@@ -303,6 +303,105 @@ fn discover_macos_sameuserproof() -> Option<EndpointCandidate> {
     None
 }
 
+fn find_next_flag_boundary(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b' ' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            let next = bytes.get(i + 2).copied();
+            if let Some(b) = next {
+                if b.is_ascii_alphabetic() {
+                    return Some(i);
+                }
+                if b == b'-'
+                    && bytes
+                        .get(i + 3)
+                        .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    return Some(i);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(unix, test))]
+fn extract_exe_from_cmdline(cmdline: &str) -> &str {
+    let trimmed = cmdline.trim();
+    if let Some(end) = find_next_flag_boundary(trimmed) {
+        trimmed[..end].trim()
+    } else {
+        trimmed
+    }
+}
+
+#[cfg(any(unix, test))]
+fn is_tailscaled_cmdline(cmdline: &str) -> bool {
+    let exe = extract_exe_from_cmdline(cmdline);
+    std::path::Path::new(exe)
+        .file_name()
+        .and_then(|n| n.to_str())
+        == Some("tailscaled")
+}
+
+/// Parses `--socket=<path>` or `--socket <path>` cleanly even when `<path>` contains spaces.
+pub fn extract_socket_flag(cmdline: &str) -> Option<String> {
+    let extract_after = |rest: &str| -> Option<String> {
+        let val = if let Some(q) = rest.strip_prefix('"') {
+            q.split('"').next().unwrap_or("").trim()
+        } else if let Some(q) = rest.strip_prefix('\'') {
+            q.split('\'').next().unwrap_or("").trim()
+        } else if let Some(end) = find_next_flag_boundary(rest) {
+            rest[..end].trim()
+        } else {
+            rest.trim()
+        };
+        if val.is_empty() {
+            None
+        } else {
+            Some(val.to_string())
+        }
+    };
+
+    if let Some(pos) = cmdline.find("--socket=") {
+        return extract_after(&cmdline[pos + "--socket=".len()..]);
+    }
+    let mut search = cmdline;
+    while let Some(pos) = search.find("--socket") {
+        let after = &search[pos + "--socket".len()..];
+        if let Some(ws_rest) = after.strip_prefix(char::is_whitespace) {
+            return extract_after(ws_rest.trim_start());
+        }
+        search = after;
+    }
+    None
+}
+
+#[cfg(unix)]
+fn discover_unix_process_sockets() -> Vec<String> {
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-ax", "-o", "command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut sockets = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !is_tailscaled_cmdline(trimmed) {
+            continue;
+        }
+        if let Some(sock) = extract_socket_flag(trimmed) {
+            sockets.push(sock);
+        }
+    }
+    sockets
+}
+
 #[cfg(unix)]
 fn probe_unix_socket(path: &str) -> bool {
     std::os::unix::net::UnixStream::connect(path).is_ok()
@@ -376,6 +475,53 @@ pub fn discover_endpoints(explicit: Option<&str>) -> Vec<EndpointCandidate> {
 
     #[cfg(unix)]
     {
+        for sock in discover_unix_process_sockets() {
+            let avail = probe_unix_socket(&sock);
+            push(EndpointCandidate {
+                path: sock.clone(),
+                kind: EndpointKind::UnixSocket,
+                available: avail,
+                endpoint: Some(Endpoint::UnixSocket { path: sock }),
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            for rel in [
+                "Library/Application Support/tailscale/tailscaled.sock",
+                "Library/Application Support/Tailscale/tailscaled.sock",
+            ] {
+                let sock = format!("{home}/{rel}");
+                let avail = probe_unix_socket(&sock);
+                push(EndpointCandidate {
+                    path: sock.clone(),
+                    kind: EndpointKind::UnixSocket,
+                    available: avail,
+                    endpoint: Some(Endpoint::UnixSocket { path: sock }),
+                });
+            }
+        }
+        for sock in [
+            "/opt/homebrew/var/run/tailscaled.sock",
+            "/usr/local/var/run/tailscaled.sock",
+            "/var/run/tailscale/tailscaled.sock",
+        ] {
+            let avail = probe_unix_socket(sock);
+            push(EndpointCandidate {
+                path: sock.to_string(),
+                kind: EndpointKind::UnixSocket,
+                available: avail,
+                endpoint: Some(Endpoint::UnixSocket {
+                    path: sock.to_string(),
+                }),
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    {
         for sock in [
             "/var/run/tailscaled.socket",
             "/run/tailscale/tailscaled.sock",
@@ -435,4 +581,37 @@ pub fn auto_select_endpoint(explicit: Option<&str>) -> Result<EndpointCandidate>
     Err(LocalApiError::PipeNotFound {
         checked: candidates.into_iter().map(|c| c.path).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_socket_flag_handles_spaces_and_quotes() {
+        let mini_cmd = "/opt/homebrew/bin/tailscaled --tun=userspace-networking --state=/Users/gis/Library/Application Support/tailscale/tailscaled.state --socket=/Users/gis/Library/Application Support/tailscale/tailscaled.sock --no-logs-no-support";
+        assert!(is_tailscaled_cmdline(mini_cmd));
+        assert_eq!(
+            extract_socket_flag(mini_cmd).as_deref(),
+            Some("/Users/gis/Library/Application Support/tailscale/tailscaled.sock")
+        );
+
+        let quoted = r#"/opt/homebrew/bin/tailscaled --socket="/path with spaces/tailscaled.sock" --port=41641"#;
+        assert_eq!(
+            extract_socket_flag(quoted).as_deref(),
+            Some("/path with spaces/tailscaled.sock")
+        );
+
+        let spaced = "/usr/local/bin/tailscaled --socket /tmp/my.sock --port=41641";
+        assert_eq!(
+            extract_socket_flag(spaced).as_deref(),
+            Some("/tmp/my.sock")
+        );
+
+        let ui_cmd = "tailscale-rust-ui --socket=/Users/gis/Library/Application Support/tailscale/tailscaled.sock";
+        assert!(!is_tailscaled_cmdline(ui_cmd));
+
+        let grep_cmd = "grep -i tailscaled";
+        assert!(!is_tailscaled_cmdline(grep_cmd));
+    }
 }

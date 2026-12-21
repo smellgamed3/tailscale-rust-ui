@@ -37,10 +37,30 @@ export function SettingsDaemon({
   const [confirmRemote, setConfirmRemote] = useState(false);
 
   const [launcher, setLauncher] = useState(config.daemon_launcher);
+  const isWindows = navigator.userAgent.includes("Windows");
 
   useEffect(() => {
     api.getAutostart().then(setAutostart).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    setSocketInput(config.socket_override);
+  }, [config.socket_override]);
+
+  useEffect(() => {
+    setLauncher(config.daemon_launcher);
+  }, [config.daemon_launcher]);
+
+  const prefsFingerprint = snap.prefs
+    ? JSON.stringify([
+        snap.prefs.Hostname ?? "",
+        snap.prefs.ProfileName ?? "",
+        subnetRoutes(snap.prefs),
+        snap.prefs.AdvertiseTags ?? [],
+        snap.prefs.RelayServerPort ?? null,
+        snap.prefs.RelayServerStaticEndpoints ?? [],
+      ])
+    : "";
 
   useEffect(() => {
     if (!snap.prefs) return;
@@ -52,7 +72,7 @@ export function SettingsDaemon({
       snap.prefs.RelayServerPort != null ? String(snap.prefs.RelayServerPort) : "",
     );
     setRelayEps((snap.prefs.RelayServerStaticEndpoints ?? []).join(", "));
-  }, [snap.prefs?.Hostname, snap.prefs?.ProfileName]);
+  }, [prefsFingerprint]);
 
   const toggleAutostart = async (val: boolean) => {
     try {
@@ -76,7 +96,8 @@ export function SettingsDaemon({
     if (launcher.http_proxy_addr.trim())
       parts.push(`--outbound-http-proxy-listen=${launcher.http_proxy_addr.trim()}`);
     if (launcher.wg_port.trim()) parts.push(`--port=${launcher.wg_port.trim()}`);
-    if (launcher.windows_dev_mode) parts.push("--windows-mode=dev");
+    if (launcher.socket_path?.trim()) parts.push(`--socket=${launcher.socket_path.trim()}`);
+    if (isWindows && launcher.windows_dev_mode) parts.push("--windows-mode=dev");
     if (launcher.no_logs_no_support) parts.push("--no-logs-no-support");
     return parts.join(" ");
   };
@@ -153,15 +174,32 @@ export function SettingsDaemon({
           {tr(lang, "Tailscaled LocalAPI 端点", "Daemon LocalAPI Endpoint")}
         </p>
         <div className="space-y-1.5">
-          {snap.available_pipes.map((p) => (
-            <div key={p.path} className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge tone={p.available ? "success" : "muted"}>
-                {p.available ? tr(lang, "可用", "OK") : tr(lang, "不可用", "N/A")}
-              </Badge>
-              <span className="font-semibold">{endpointKindLabel(lang, p.kind)}</span>
-              <span className="font-mono-code text-[var(--muted)]">{p.path}</span>
-            </div>
-          ))}
+          {snap.available_pipes.map((p) => {
+            const isActive = snap.connected_to_daemon && snap.pipe_path === p.path;
+            return (
+              <div key={p.path} className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone={p.available ? "success" : "muted"}>
+                  {p.available ? tr(lang, "可用", "OK") : tr(lang, "不可用", "N/A")}
+                </Badge>
+                {isActive && (
+                  <Badge tone="accent">{tr(lang, "当前", "Active")}</Badge>
+                )}
+                <span className="font-semibold">{endpointKindLabel(lang, p.kind)}</span>
+                <span className="font-mono-code break-all text-[var(--muted)]">{p.path}</span>
+                {p.available && !isActive && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setSocketInput(p.path);
+                      onSaveConfig({ ...config, socket_override: p.path });
+                    }}
+                  >
+                    {tr(lang, "使用", "Use")}
+                  </Button>
+                )}
+              </div>
+            );
+          })}
         </div>
         <div className="flex flex-wrap gap-2">
           <Input
@@ -270,14 +308,23 @@ export function SettingsDaemon({
             placeholder="41641"
             className="w-32"
           />
+          <span className="text-xs text-[var(--muted)]">--socket</span>
+          <Input
+            value={launcher.socket_path ?? ""}
+            onChange={(v) => setLauncher({ ...launcher, socket_path: v })}
+            placeholder="/path/to/tailscaled.sock"
+            className="w-full max-w-md"
+          />
         </div>
 
         <div className="flex flex-wrap gap-4">
-          <CheckRow
-            checked={launcher.windows_dev_mode}
-            onChange={(v) => setLauncher({ ...launcher, windows_dev_mode: v })}
-            label="--windows-mode=dev"
-          />
+          {isWindows && (
+            <CheckRow
+              checked={launcher.windows_dev_mode}
+              onChange={(v) => setLauncher({ ...launcher, windows_dev_mode: v })}
+              label="--windows-mode=dev"
+            />
+          )}
           <CheckRow
             checked={launcher.no_logs_no_support}
             onChange={(v) => setLauncher({ ...launcher, no_logs_no_support: v })}
