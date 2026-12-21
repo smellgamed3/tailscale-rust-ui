@@ -1,0 +1,31 @@
+[package]
+name = "tailscale-rust-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform Tauri v2 desktop GUI for Tailscale & Headscale (Windows + macOS)"
+
+[lib]
+name = "tailscale_rust_ui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+ts-localapi = { path = "../crates/ts-localapi" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+directories.workspace = true
+clap.workspace = true
+arboard.workspace = true

@@ -1,0 +1,285 @@
+import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  Activity,
+  FolderUp,
+  Globe,
+  LayoutDashboard,
+  Network,
+  Server,
+  Settings,
+  Users,
+} from "lucide-react";
+import { api } from "./api";
+import { endpointKindLabel, tr } from "./i18n";
+import type { AppConfig, BackendSnapshot, TabId, ToastMessage } from "./types";
+import { Accounts } from "./views/Accounts";
+import { Devices } from "./views/Devices";
+import { Diagnostics } from "./views/Diagnostics";
+import { ExitNodes } from "./views/ExitNodes";
+import { FilesDrive } from "./views/FilesDrive";
+import { Overview } from "./views/Overview";
+import { Serve } from "./views/Serve";
+import { SettingsDaemon } from "./views/SettingsDaemon";
+
+const EMPTY_SNAPSHOT: BackendSnapshot = {
+  connected_to_daemon: false,
+  pipe_path: "",
+  available_pipes: [],
+  daemon_processes: [],
+  ipn_state: "NoState",
+  pins: { Devices: [], ExitNodes: [], Services: [] },
+  profiles: [],
+  file_targets: [],
+  waiting_files: [],
+  drive_shares: [],
+  serve_config: {},
+  cert_domains: [],
+  ip_forwarding_warning: "",
+  logtap_active: false,
+  logtap_lines: [],
+  transfers: [],
+  ping_history: [],
+  event_log: [],
+};
+
+const DEFAULT_CONFIG: AppConfig = {
+  lang: "zh_cn",
+  theme: "dark",
+  socket_override: "",
+  minimize_to_tray: true,
+  start_minimized: false,
+  taildrop_download_dir: "",
+  taildrop_auto_receive: false,
+  admin_console_urls: {},
+  saved_headscale_urls: [],
+  daemon_launcher: {
+    tailscaled_path: "",
+    statedir: "",
+    tun_mode: "userspace-networking",
+    socks5_addr: "",
+    http_proxy_addr: "",
+    wg_port: "",
+    windows_dev_mode: true,
+    no_logs_no_support: false,
+  },
+};
+
+export default function App() {
+  const [snap, setSnap] = useState<BackendSnapshot>(EMPTY_SNAPSHOT);
+  const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
+  const [tab, setTab] = useState<TabId>("overview");
+  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  const [filesSubTab, setFilesSubTab] = useState<"taildrop" | "taildrive">("taildrop");
+  const [taildropTargetId, setTaildropTargetId] = useState("");
+  const [pendingFiles, setPendingFiles] = useState<string[]>([]);
+  const [pingTarget, setPingTarget] = useState("");
+  const [visibleToast, setVisibleToast] = useState<ToastMessage | null>(null);
+
+  useEffect(() => {
+    api.getConfig().then(setConfig).catch(() => {});
+    api.getSnapshot().then(setSnap).catch(() => {});
+
+    const unlistenSnap = listen<BackendSnapshot>("ts://snapshot", (event) => {
+      setSnap(event.payload);
+      if (event.payload.toast) {
+        setVisibleToast(event.payload.toast);
+      }
+    });
+
+    const unlistenDrop = getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === "drop") {
+          const droppedPaths = event.payload.paths;
+          if (droppedPaths.length > 0) {
+            setPendingFiles((prev) =>
+              Array.from(new Set([...prev, ...droppedPaths])),
+            );
+            setFilesSubTab("taildrop");
+            setTab("files");
+          }
+        }
+      })
+      .catch(() => () => {});
+
+    return () => {
+      unlistenSnap.then((fn) => fn());
+      unlistenDrop.then((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visibleToast) return;
+    const timer = setTimeout(() => setVisibleToast(null), 4000);
+    return () => clearTimeout(timer);
+  }, [visibleToast?.id]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const apply = () => {
+      const preferDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const isLight =
+        config.theme === "light" || (config.theme === "system" && !preferDark);
+      root.classList.toggle("light", isLight);
+    };
+    apply();
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [config.theme]);
+
+  const handleSaveConfig = (next: AppConfig) => {
+    setConfig(next);
+    api.saveConfig(next).catch(() => {});
+  };
+
+  const lang = config.lang;
+  const dotColor = !snap.connected_to_daemon
+    ? "bg-slate-500"
+    : snap.ipn_state === "Running"
+      ? snap.prefs?.ExitNodeID || snap.prefs?.AutoExitNode
+        ? "bg-emerald-400"
+        : "bg-blue-500"
+      : snap.ipn_state === "Starting"
+        ? "bg-amber-400"
+        : snap.ipn_state === "NeedsLogin" || snap.ipn_state === "NeedsMachineAuth"
+          ? "bg-rose-500"
+          : "bg-slate-500";
+
+  const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
+    { id: "overview", label: tr(lang, "概览", "Overview"), icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: "devices", label: tr(lang, "网络设备", "Devices"), icon: <Network className="h-4 w-4" /> },
+    { id: "exit_nodes", label: tr(lang, "出口节点", "Exit Nodes"), icon: <Globe className="h-4 w-4" /> },
+    { id: "serve", label: tr(lang, "服务与转发", "Serve / Funnel"), icon: <Server className="h-4 w-4" /> },
+    { id: "files", label: tr(lang, "文件与共享", "Files & Drive"), icon: <FolderUp className="h-4 w-4" /> },
+    { id: "accounts", label: tr(lang, "账号 / Headscale", "Accounts / HS"), icon: <Users className="h-4 w-4" /> },
+    { id: "settings", label: tr(lang, "设置与进程", "Settings & Daemon"), icon: <Settings className="h-4 w-4" /> },
+    { id: "diagnostics", label: tr(lang, "诊断与工具", "Diagnostics"), icon: <Activity className="h-4 w-4" /> },
+  ];
+
+  const versionShort = snap.status?.Version?.split("-")[0] || "-";
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)] p-3">
+        <div className="mb-4 flex items-center gap-2.5 px-2 pt-1">
+          <span className={`h-3 w-3 rounded-full ${dotColor}`} />
+          <span className="text-[15px] font-bold tracking-tight">Tailscale Rust UI</span>
+        </div>
+
+        <nav className="flex-1 space-y-1">
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-[13.5px] font-medium transition ${
+                  active
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text)] hover:bg-[var(--chip)]"
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="rounded-lg border border-[var(--border)] bg-[var(--chip)] p-2.5 text-xs">
+          <p className="font-mono-code font-semibold">v{versionShort}</p>
+          <p className="text-[11px] text-[var(--muted)]">
+            {endpointKindLabel(lang, snap.pipe_kind)}
+          </p>
+        </div>
+      </aside>
+
+      <main className="relative flex-1 overflow-y-auto p-6">
+        {tab === "overview" && (
+          <Overview
+            snap={snap}
+            lang={lang}
+            onNavigate={setTab}
+            onSelectPeer={setSelectedPeerId}
+          />
+        )}
+        {tab === "devices" && (
+          <Devices
+            snap={snap}
+            lang={lang}
+            selectedPeerId={selectedPeerId}
+            onSelectPeer={setSelectedPeerId}
+            onNavigate={setTab}
+            onJumpTaildrop={(id) => {
+              setTaildropTargetId(id);
+              setFilesSubTab("taildrop");
+              setTab("files");
+            }}
+            onJumpDiag={(ip) => {
+              setPingTarget(ip);
+              setTab("diagnostics");
+            }}
+          />
+        )}
+        {tab === "exit_nodes" && <ExitNodes snap={snap} lang={lang} />}
+        {tab === "serve" && <Serve snap={snap} lang={lang} />}
+        {tab === "files" && (
+          <FilesDrive
+            snap={snap}
+            config={config}
+            lang={lang}
+            subTab={filesSubTab}
+            setSubTab={setFilesSubTab}
+            targetId={taildropTargetId}
+            setTargetId={setTaildropTargetId}
+            pendingFiles={pendingFiles}
+            setPendingFiles={setPendingFiles}
+          />
+        )}
+        {tab === "accounts" && (
+          <Accounts
+            snap={snap}
+            config={config}
+            lang={lang}
+            onSaveConfig={handleSaveConfig}
+          />
+        )}
+        {tab === "settings" && (
+          <SettingsDaemon
+            snap={snap}
+            config={config}
+            lang={lang}
+            onSaveConfig={handleSaveConfig}
+          />
+        )}
+        {tab === "diagnostics" && (
+          <Diagnostics
+            snap={snap}
+            config={config}
+            lang={lang}
+            pingTarget={pingTarget}
+            setPingTarget={setPingTarget}
+          />
+        )}
+
+        {visibleToast && (
+          <div
+            className={`fixed right-5 bottom-5 z-40 rounded-lg border bg-[var(--card)] px-4 py-2.5 text-xs font-medium shadow-xl ${
+              visibleToast.kind === "success"
+                ? "border-emerald-500 text-emerald-400"
+                : visibleToast.kind === "error"
+                  ? "border-rose-500 text-rose-400"
+                  : visibleToast.kind === "warning"
+                    ? "border-amber-500 text-amber-400"
+                    : "border-blue-500 text-blue-400"
+            }`}
+          >
+            {visibleToast.text}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

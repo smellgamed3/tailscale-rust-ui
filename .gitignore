@@ -1,0 +1,11 @@
+/target
+/node_modules
+/dist
+Cargo.lock
+*.log
+*.pdb
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+src-tauri/gen/schemas

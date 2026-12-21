@@ -1,0 +1,22 @@
+[package]
+name = "ts-localapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform async Rust client for Tailscale LocalAPI (Windows Named Pipes, macOS sameuserproof TCP, Unix sockets)"
+
+[dependencies]
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+percent-encoding.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

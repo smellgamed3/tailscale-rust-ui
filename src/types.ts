@@ -1,0 +1,424 @@
+export type Lang = "zh_cn" | "en_us";
+export type ThemeMode = "system" | "dark" | "light";
+export type TabId =
+  | "overview"
+  | "devices"
+  | "exit_nodes"
+  | "serve"
+  | "files"
+  | "accounts"
+  | "settings"
+  | "diagnostics";
+
+export type EndpointKind =
+  | "Custom"
+  | "Service"
+  | "UserDev"
+  | "UnixSocket"
+  | "MacOsSameUserProof";
+
+export interface EndpointCandidate {
+  path: string;
+  kind: EndpointKind;
+  available: boolean;
+}
+
+export interface DaemonProcessInfo {
+  pid: number;
+  exe_path: string;
+  command_line: string;
+  tun_mode: string;
+  statedir: string;
+  socks5_server: string;
+  http_proxy: string;
+  wg_port: string;
+  windows_mode: string;
+  socket: string;
+}
+
+export interface DaemonLauncherConfig {
+  tailscaled_path: string;
+  statedir: string;
+  tun_mode: string;
+  socks5_addr: string;
+  http_proxy_addr: string;
+  wg_port: string;
+  windows_dev_mode: boolean;
+  no_logs_no_support: boolean;
+}
+
+export interface AppConfig {
+  lang: Lang;
+  theme: ThemeMode;
+  socket_override: string;
+  minimize_to_tray: boolean;
+  start_minimized: boolean;
+  taildrop_download_dir: string;
+  taildrop_auto_receive: boolean;
+  admin_console_urls: Record<string, string>;
+  saved_headscale_urls: string[];
+  daemon_launcher: DaemonLauncherConfig;
+}
+
+export interface PeerLocation {
+  Country: string;
+  CountryCode: string;
+  City: string;
+  CityCode: string;
+  Priority: number;
+}
+
+export interface PeerStatus {
+  ID: string;
+  NodeID: number;
+  PublicKey: string;
+  HostName: string;
+  DNSName: string;
+  OS: string;
+  UserID: number;
+  TailscaleIPs: string[];
+  AllowedIPs: string[];
+  PrimaryRoutes: string[];
+  Tags: string[];
+  Addrs: string[];
+  CurAddr: string;
+  Relay: string;
+  RxBytes: number;
+  TxBytes: number;
+  Online: boolean;
+  ExitNode: boolean;
+  ExitNodeOption: boolean;
+  LastProtocol: string;
+  Location?: PeerLocation | null;
+}
+
+export interface Status {
+  Version: string;
+  TUN: boolean;
+  BackendState: string;
+  HaveNodeKey: boolean;
+  AuthURL: string;
+  TailscaleIPs: string[];
+  Self?: PeerStatus | null;
+  Health: string[];
+  MagicDNSSuffix: string;
+  CurrentTailnet?: {
+    Name: string;
+    MagicDNSSuffix: string;
+    MagicDNSEnabled: boolean;
+  } | null;
+  Peer: Record<string, PeerStatus>;
+}
+
+export interface Prefs {
+  ControlURL: string;
+  RouteAll: boolean;
+  ExitNodeID: string;
+  ExitNodeIP: string;
+  AutoExitNode: string;
+  InternalExitNodePrior: string;
+  ExitNodeAllowLANAccess: boolean;
+  CorpDNS: boolean;
+  RunSSH: boolean;
+  RunWebClient: boolean;
+  WantRunning: boolean;
+  LoggedOut: boolean;
+  ShieldsUp: boolean;
+  AdvertiseTags: string[];
+  Hostname: string;
+  NotepadURLs: boolean;
+  ForceDaemon: boolean;
+  AdvertiseRoutes: string[];
+  ProfileName: string;
+  AutoUpdate: {
+    Check: boolean;
+    Apply?: boolean | string | null;
+  };
+  AppConnector: {
+    Advertise: boolean;
+  };
+  PostureChecking: boolean;
+  RemoteConfig: boolean;
+  RelayServerPort?: number | null;
+  RelayServerStaticEndpoints: string[];
+}
+
+export interface PinSet {
+  Devices: { ID: string }[];
+  ExitNodes: { ID: string }[];
+  Services: { Name: string }[];
+}
+
+export interface LoginProfile {
+  ID: string;
+  Name: string;
+  NetworkProfile: {
+    MagicDNSName: string;
+    DomainName: string;
+    DisplayName: string;
+  };
+  UserProfile: {
+    ID: number;
+    LoginName: string;
+    DisplayName: string;
+  };
+  ControlURL: string;
+}
+
+export interface FileTarget {
+  Node: {
+    ID: number;
+    StableID: string;
+    Name: string;
+    ComputedName: string;
+    Addresses: string[];
+    Online?: boolean | null;
+  };
+  PeerAPIURL: string;
+}
+
+export interface WaitingFile {
+  Name: string;
+  Size: number;
+}
+
+export interface DriveShare {
+  Name: string;
+  Path: string;
+  As?: string;
+}
+
+export interface TcpPortHandler {
+  HTTPS?: boolean;
+  HTTP?: boolean;
+  TCPForward?: string;
+  TerminateTLS?: string;
+}
+
+export interface HttpHandler {
+  Path?: string;
+  Proxy?: string;
+  Text?: string;
+  Redirect?: string;
+}
+
+export interface ServeConfig {
+  TCP?: Record<string, TcpPortHandler>;
+  Web?: Record<string, { Handlers: Record<string, HttpHandler> }>;
+  Services?: Record<string, unknown>;
+  AllowFunnel?: Record<string, boolean>;
+}
+
+export interface DerpMap {
+  Regions: Record<
+    string,
+    {
+      RegionID: number;
+      RegionCode: string;
+      RegionName: string;
+      Nodes: {
+        Name: string;
+        HostName: string;
+        STUNPort: number;
+        DERPPort: number;
+      }[];
+    }
+  >;
+}
+
+export interface TransferItem {
+  id: number;
+  direction: "send" | "receive";
+  peer_name: string;
+  file_name: string;
+  bytes_done: number;
+  total_bytes: number;
+  status:
+    | { state: "in_progress" }
+    | { state: "done" }
+    | { state: "failed"; error: string };
+}
+
+export interface PingHistoryEntry {
+  timestamp: string;
+  target_ip: string;
+  ping_type: string;
+  ok: boolean;
+  result?: {
+    LatencySeconds: number;
+    Endpoint: string;
+    DERPRegionCode: string;
+    Err: string;
+    IsLocalIP: boolean;
+  } | null;
+  error?: string | null;
+}
+
+export interface ToastMessage {
+  id: number;
+  kind: "info" | "success" | "warning" | "error";
+  text: string;
+  timestamp_ms: number;
+}
+
+export interface BackendSnapshot {
+  connected_to_daemon: boolean;
+  pipe_path: string;
+  pipe_kind?: EndpointKind | null;
+  available_pipes: EndpointCandidate[];
+  last_error?: string | null;
+
+  daemon_processes: DaemonProcessInfo[];
+  tailscale_cli_path?: string | null;
+
+  ipn_state: string;
+  status?: Status | null;
+  prefs?: Prefs | null;
+  pins: PinSet;
+  profiles: LoginProfile[];
+  current_profile?: LoginProfile | null;
+  file_targets: FileTarget[];
+  waiting_files: WaitingFile[];
+  drive_shares: DriveShare[];
+  drive_error?: string | null;
+  serve_config: ServeConfig;
+  serve_etag?: string | null;
+  funnel_query_result?: string | null;
+  services?: unknown;
+  appc_routes?: unknown;
+  update_info?: {
+    RunningLatest: boolean;
+    LatestVersion: string;
+  } | null;
+  cert_domains: string[];
+  last_cert_status?: {
+    Domain: string;
+    Missing: boolean;
+    Expired: boolean;
+    ExpiresAt?: string | null;
+  } | null;
+  tka_status?: {
+    Enabled: boolean;
+    PublicKey: string;
+    NodeKeySigned: boolean;
+  } | null;
+  tka_log?: string | null;
+  syspolicy?: unknown;
+  derp_map?: DerpMap | null;
+  dns_config?: unknown;
+  dns_osconfig?: {
+    Nameservers: string[];
+    SearchDomains: string[];
+  } | null;
+  dns_osconfig_error?: string | null;
+  suggested_exit_node?: {
+    ID: string;
+    Name: string;
+  } | null;
+  ip_forwarding_warning: string;
+  browse_to_url?: string | null;
+  last_bug_report?: string | null;
+
+  last_whois?: {
+    addr: string;
+    ok: boolean;
+    data?: {
+      Node?: unknown;
+      UserProfile?: { ID: number; LoginName: string };
+    } | null;
+    error?: string | null;
+  } | null;
+  last_dns_query?: {
+    name: string;
+    qtype: string;
+    ok: boolean;
+    rcode: string;
+    answers: { name: string; rtype: string; ttl: number; data: string }[];
+    error?: string | null;
+    resolvers: { Addr: string }[];
+  } | null;
+  last_routecheck?: string | null;
+  last_netcheck?: string | null;
+  last_portmap?: string | null;
+  last_packet_filters?: string | null;
+  last_peer_endpoints?: { ip: string; text: string } | null;
+  last_metrics?: { internal: boolean; text: string } | null;
+
+  logtap_active: boolean;
+  logtap_lines: string[];
+
+  transfers: TransferItem[];
+  ping_history: PingHistoryEntry[];
+  event_log: { timestamp: string; summary: string }[];
+  toast?: ToastMessage | null;
+}
+
+export function peerDisplayName(p: PeerStatus): string {
+  if (p.DNSName) {
+    const short = p.DNSName.split(".")[0];
+    if (short) return short;
+    return p.DNSName.replace(/\.$/, "");
+  }
+  return p.HostName || p.ID;
+}
+
+export function peerIPv4(p: PeerStatus): string | undefined {
+  return p.TailscaleIPs?.find((ip) => !ip.includes(":"));
+}
+
+export function peerIPv6(p: PeerStatus): string | undefined {
+  return p.TailscaleIPs?.find((ip) => ip.includes(":"));
+}
+
+export function isAdvertisingExitNode(prefs?: Prefs | null): boolean {
+  return !!prefs?.AdvertiseRoutes?.some(
+    (r) => r === "0.0.0.0/0" || r === "::/0",
+  );
+}
+
+export function subnetRoutes(prefs?: Prefs | null): string[] {
+  return (
+    prefs?.AdvertiseRoutes?.filter(
+      (r) => r !== "0.0.0.0/0" && r !== "::/0",
+    ) ?? []
+  );
+}
+
+export function isCustomControlUrl(url?: string | null): boolean {
+  const u = (url ?? "").trim();
+  return u.length > 0 && !u.includes("controlplane.tailscale.com");
+}
+
+export function isMullvadPeer(p: PeerStatus): boolean {
+  return (
+    p.DNSName.endsWith(".mullvad.ts.net.") ||
+    p.DNSName.endsWith(".mullvad.ts.net") ||
+    p.Tags?.includes("tag:mullvad-exit-node")
+  );
+}
+
+export function formatBytes(bytes: number): string {
+  const b = Math.max(0, bytes);
+  if (b < 1024) return `${b.toFixed(0)} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function profileDisplayTailnet(p: LoginProfile): string {
+  return (
+    p.NetworkProfile?.DisplayName ||
+    p.NetworkProfile?.DomainName ||
+    p.ControlURL ||
+    "Tailnet"
+  );
+}
+
+export function profileDisplayAccount(p: LoginProfile): string {
+  return (
+    p.Name ||
+    p.UserProfile?.LoginName ||
+    p.UserProfile?.DisplayName ||
+    p.ID
+  );
+}
