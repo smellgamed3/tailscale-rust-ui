@@ -1,10 +1,15 @@
 //! Cross-platform `tailscaled` process inspector, CLI locator, netcheck runner,
 //! SSH/RDP launchers, and portable dev-daemon launcher builder.
 
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::config::AppConfig;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -267,7 +272,266 @@ pub fn inspect_daemon_processes() -> Vec<DaemonProcessInfo> {
     list
 }
 
-pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TailscaleCli {
+    pub path: PathBuf,
+    pub use_be_cli_env: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundledTailscaledInfo {
+    pub path: PathBuf,
+    pub version: Option<String>,
+}
+
+pub fn find_bundled_tailscaled() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let bin_name = "tailscaled.exe";
+    #[cfg(not(windows))]
+    let bin_name = "tailscaled";
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sidecar = dir.join(bin_name);
+        if sidecar.exists() {
+            return Some(sidecar);
+        }
+    }
+
+    let triple = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "x86_64-pc-windows-msvc.exe"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "x86_64-unknown-linux-gnu"
+    };
+    let dev_name = format!("tailscaled-{triple}");
+    let dev_paths = [
+        PathBuf::from("src-tauri/binaries").join(&dev_name),
+        PathBuf::from("binaries").join(&dev_name),
+    ];
+    for p in dev_paths {
+        if p.exists() {
+            return std::fs::canonicalize(&p).ok().or(Some(p));
+        }
+    }
+    None
+}
+
+pub fn probe_tailscaled_version(path: &Path) -> Option<String> {
+    let mut cmd = Command::new(path);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    let combined = if !out.stdout.is_empty() {
+        String::from_utf8_lossy(&out.stdout).to_string()
+    } else {
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    combined
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(ToString::to_string)
+}
+
+pub fn detect_bundled_tailscaled() -> Option<BundledTailscaledInfo> {
+    let path = find_bundled_tailscaled()?;
+    let version = probe_tailscaled_version(&path);
+    Some(BundledTailscaledInfo { path, version })
+}
+
+pub fn build_managed_args_for_platform(
+    cfg: &AppConfig,
+    state_dir: &Path,
+    socket_path: &str,
+    is_windows: bool,
+) -> Vec<String> {
+    let tun = if cfg.bundled_tun_mode.trim().is_empty() {
+        "userspace-networking"
+    } else {
+        cfg.bundled_tun_mode.trim()
+    };
+    let mut args = vec![
+        format!("--tun={tun}"),
+        format!("--statedir={}", state_dir.display()),
+    ];
+    if is_windows {
+        args.push("--windows-mode=dev".to_string());
+        let default_pipe = ts_localapi::pipe::windows_dev_pipe().unwrap_or_default();
+        if !socket_path.trim().is_empty()
+            && !socket_path.trim().eq_ignore_ascii_case(default_pipe.trim())
+        {
+            args.push(format!("--socket={}", socket_path.trim()));
+        }
+    } else if !socket_path.trim().is_empty() {
+        args.push(format!("--socket={}", socket_path.trim()));
+    }
+    if !cfg.bundled_socks5_addr.trim().is_empty() {
+        args.push(format!("--socks5-server={}", cfg.bundled_socks5_addr.trim()));
+    }
+    if !cfg.bundled_http_proxy_addr.trim().is_empty() {
+        args.push(format!(
+            "--outbound-http-proxy-listen={}",
+            cfg.bundled_http_proxy_addr.trim()
+        ));
+    }
+    if cfg.bundled_no_logs_no_support {
+        args.push("--no-logs-no-support".to_string());
+    }
+    args
+}
+
+pub struct ManagedDaemon {
+    child: Option<Child>,
+    pub pid: Option<u32>,
+    pub state_dir: PathBuf,
+    pub socket_path: String,
+    pub log_path: PathBuf,
+}
+
+impl Default for ManagedDaemon {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManagedDaemon {
+    pub fn default_state_dir() -> PathBuf {
+        AppConfig::config_dir().join("tailscaled-state")
+    }
+
+    pub fn default_log_path() -> PathBuf {
+        AppConfig::config_dir().join("tailscaled.log")
+    }
+
+    pub fn default_socket_path() -> String {
+        #[cfg(windows)]
+        {
+            ts_localapi::pipe::windows_dev_pipe().unwrap_or_default()
+        }
+        #[cfg(not(windows))]
+        {
+            Self::default_state_dir()
+                .join("tailscaled.sock")
+                .to_string_lossy()
+                .to_string()
+        }
+    }
+
+    pub fn new() -> Self {
+        Self {
+            child: None,
+            pid: None,
+            state_dir: Self::default_state_dir(),
+            socket_path: Self::default_socket_path(),
+            log_path: Self::default_log_path(),
+        }
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return true,
+                _ => {
+                    self.child = None;
+                    self.pid = None;
+                    return false;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn start(&mut self, bin_path: &Path, cfg: &AppConfig) -> anyhow::Result<u32> {
+        if self.is_running()
+            && let Some(pid) = self.pid
+        {
+            return Ok(pid);
+        }
+        std::fs::create_dir_all(&self.state_dir)?;
+        if let Some(parent) = self.log_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let log_out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log_path)?;
+        let log_err = log_out.try_clone()?;
+
+        let args = build_managed_args_for_platform(
+            cfg,
+            &self.state_dir,
+            &self.socket_path,
+            cfg!(windows),
+        );
+        let mut cmd = Command::new(bin_path);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_out))
+            .stderr(Stdio::from(log_err));
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let child = cmd.spawn()?;
+        let pid = child.id();
+        self.pid = Some(pid);
+        self.child = Some(child);
+        tracing::info!(
+            "Started bundled tailscaled (PID {pid}): {} {}",
+            bin_path.display(),
+            args.join(" ")
+        );
+        Ok(pid)
+    }
+
+    pub fn stop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            self.pid = None;
+            return;
+        };
+        let pid = child.id();
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = child.try_wait() {
+                    self.pid = None;
+                    tracing::info!("Stopped bundled tailscaled (PID {pid}) gracefully");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        self.pid = None;
+        tracing::info!("Stopped bundled tailscaled (PID {pid})");
+    }
+
+    pub fn tail_log(&self, max_lines: usize) -> String {
+        let Ok(raw) = std::fs::read_to_string(&self.log_path) else {
+            return String::new();
+        };
+        let lines: Vec<&str> = raw.lines().collect();
+        let start = lines.len().saturating_sub(max_lines);
+        lines[start..].join("\n")
+    }
+}
+
+pub fn find_tailscale_cli(
+    procs: &[DaemonProcessInfo],
+    bundled_tailscaled: Option<&Path>,
+) -> Option<TailscaleCli> {
     #[cfg(windows)]
     let bin_name = "tailscale.exe";
     #[cfg(not(windows))]
@@ -279,7 +543,10 @@ pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
         {
             let cand = parent.join(bin_name);
             if cand.exists() {
-                return Some(cand);
+                return Some(TailscaleCli {
+                    path: cand,
+                    use_be_cli_env: false,
+                });
             }
         }
     }
@@ -288,7 +555,10 @@ pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
     {
         let std_path = PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe");
         if std_path.exists() {
-            return Some(std_path);
+            return Some(TailscaleCli {
+                path: std_path,
+                use_be_cli_env: false,
+            });
         }
         let mut cmd = Command::new("where");
         cmd.arg(bin_name);
@@ -303,7 +573,10 @@ pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
                 .unwrap_or("")
                 .to_string();
             if !first.is_empty() && Path::new(&first).exists() {
-                return Some(PathBuf::from(first));
+                return Some(TailscaleCli {
+                    path: PathBuf::from(first),
+                    use_be_cli_env: false,
+                });
             }
         }
     }
@@ -317,7 +590,10 @@ pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
         ] {
             let path = PathBuf::from(p);
             if path.exists() {
-                return Some(path);
+                return Some(TailscaleCli {
+                    path,
+                    use_be_cli_env: false,
+                });
             }
         }
         if let Ok(out) = Command::new("which").arg(bin_name).output()
@@ -330,16 +606,25 @@ pub fn find_tailscale_cli(procs: &[DaemonProcessInfo]) -> Option<PathBuf> {
                 .unwrap_or("")
                 .to_string();
             if !first.is_empty() && Path::new(&first).exists() {
-                return Some(PathBuf::from(first));
+                return Some(TailscaleCli {
+                    path: PathBuf::from(first),
+                    use_be_cli_env: false,
+                });
             }
         }
     }
 
-    None
+    bundled_tailscaled.filter(|p| p.exists()).map(|p| TailscaleCli {
+        path: p.to_path_buf(),
+        use_be_cli_env: true,
+    })
 }
 
-pub fn run_netcheck(cli_path: &Path, socket: Option<&str>) -> anyhow::Result<String> {
-    let mut cmd = Command::new(cli_path);
+pub fn run_netcheck(cli: &TailscaleCli, socket: Option<&str>) -> anyhow::Result<String> {
+    let mut cmd = Command::new(&cli.path);
+    if cli.use_be_cli_env {
+        cmd.env("TS_BE_CLI", "true");
+    }
     if let Some(s) = socket.filter(|s| !s.trim().is_empty() && !s.starts_with("tcp://")) {
         cmd.arg("--socket").arg(s.trim());
     }
@@ -361,16 +646,37 @@ pub fn run_netcheck(cli_path: &Path, socket: Option<&str>) -> anyhow::Result<Str
     anyhow::bail!("netcheck produced no output")
 }
 
-pub fn launch_ssh(cli_path: Option<&Path>, socket: Option<&str>, target: &str) -> anyhow::Result<()> {
+pub fn launch_ssh(
+    cli: Option<&TailscaleCli>,
+    socket: Option<&str>,
+    target: &str,
+) -> anyhow::Result<()> {
     let t = target.trim();
     if t.is_empty() {
         anyhow::bail!("SSH target is empty");
     }
-    let command_str = if let Some(cli) = cli_path {
-        if let Some(s) = socket.filter(|s| !s.trim().is_empty() && !s.starts_with("tcp://")) {
-            format!("\"{}\" --socket \"{}\" ssh {}", cli.display(), s.trim(), t)
+    let command_str = if let Some(cli) = cli {
+        let prefix = if cli.use_be_cli_env {
+            #[cfg(windows)]
+            {
+                "set TS_BE_CLI=true && "
+            }
+            #[cfg(not(windows))]
+            {
+                "TS_BE_CLI=true "
+            }
         } else {
-            format!("\"{}\" ssh {}", cli.display(), t)
+            ""
+        };
+        if let Some(s) = socket.filter(|s| !s.trim().is_empty() && !s.starts_with("tcp://")) {
+            format!(
+                "{prefix}\"{}\" --socket \"{}\" ssh {}",
+                cli.path.display(),
+                s.trim(),
+                t
+            )
+        } else {
+            format!("{prefix}\"{}\" ssh {}", cli.path.display(), t)
         }
     } else {
         format!("ssh {t}")
@@ -445,5 +751,40 @@ mod tests {
 
         let ipn_ext = "/Applications/Tailscale.app/Contents/PlugIns/IPNExtension.appex/Contents/MacOS/IPNExtension -AppleLanguages (en)";
         assert!(is_daemon_cmdline(ipn_ext));
+    }
+
+    #[test]
+    fn managed_args_and_be_cli_fallback() {
+        let cfg = AppConfig {
+            bundled_tun_mode: "userspace-networking".to_string(),
+            bundled_socks5_addr: "127.0.0.1:1080".to_string(),
+            bundled_http_proxy_addr: "127.0.0.1:1081".to_string(),
+            bundled_no_logs_no_support: true,
+            ..Default::default()
+        };
+        let mac_args = build_managed_args_for_platform(
+            &cfg,
+            Path::new("/Users/gis/Library/Application Support/tailscale-rust-ui/tailscaled-state"),
+            "/Users/gis/Library/Application Support/tailscale-rust-ui/tailscaled-state/tailscaled.sock",
+            false,
+        );
+        assert!(mac_args.contains(&"--tun=userspace-networking".to_string()));
+        assert!(mac_args.contains(&"--socket=/Users/gis/Library/Application Support/tailscale-rust-ui/tailscaled-state/tailscaled.sock".to_string()));
+        assert!(mac_args.contains(&"--socks5-server=127.0.0.1:1080".to_string()));
+        assert!(mac_args.contains(&"--outbound-http-proxy-listen=127.0.0.1:1081".to_string()));
+        assert!(mac_args.contains(&"--no-logs-no-support".to_string()));
+        assert!(!mac_args.contains(&"--windows-mode=dev".to_string()));
+
+        let win_args = build_managed_args_for_platform(
+            &cfg,
+            Path::new(r"C:\Users\gis\AppData\Roaming\tailscale-rust-ui\config\tailscaled-state"),
+            r"\\.\pipe\tailscale-rust-ui-custom",
+            true,
+        );
+        assert!(win_args.contains(&"--windows-mode=dev".to_string()));
+        assert!(win_args.contains(&r"--socket=\\.\pipe\tailscale-rust-ui-custom".to_string()));
+
+        let cli = find_tailscale_cli(&[], Some(Path::new("/nonexistent/tailscaled")));
+        assert!(cli.is_none());
     }
 }

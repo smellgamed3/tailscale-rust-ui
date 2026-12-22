@@ -3,7 +3,7 @@
 //! Diagnostics, LogTap, Tauri event emission, and system tray synchronization.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
@@ -19,7 +19,7 @@ use ts_localapi::{
 };
 
 use crate::config::AppConfig;
-use crate::daemon::{self, DaemonProcessInfo};
+use crate::daemon::{self, DaemonProcessInfo, ManagedDaemon, TailscaleCli};
 use crate::icons::IconState;
 use crate::tray::TrayState;
 
@@ -144,6 +144,12 @@ pub struct BackendSnapshot {
 
     pub daemon_processes: Vec<DaemonProcessInfo>,
     pub tailscale_cli_path: Option<String>,
+    pub tailscale_cli_uses_be_cli: bool,
+    pub bundled_tailscaled_path: Option<String>,
+    pub bundled_tailscaled_version: Option<String>,
+    pub managed_daemon_running: bool,
+    pub managed_daemon_pid: Option<u32>,
+    pub managed_daemon_log_path: String,
 
     pub ipn_state: String,
     pub status: Option<Status>,
@@ -274,6 +280,9 @@ fn default_true() -> bool {
 pub enum BackendCommand {
     RefreshAll,
     RefreshDaemonInfo,
+    StartBundledDaemon,
+    StopBundledDaemon,
+    RestartBundledDaemon,
     SetSocketOverride(String),
     Connect,
     Disconnect,
@@ -373,6 +382,7 @@ pub struct BackendHandle {
     pub snapshot: Arc<RwLock<BackendSnapshot>>,
     pub config: Arc<RwLock<AppConfig>>,
     pub tray_state: Arc<TrayState>,
+    pub managed_daemon: Arc<Mutex<ManagedDaemon>>,
     cmd_tx: mpsc::UnboundedSender<BackendCommand>,
 }
 
@@ -384,6 +394,13 @@ impl BackendHandle {
     pub fn read(&self) -> BackendSnapshot {
         self.snapshot.read().unwrap().clone()
     }
+
+    pub fn shutdown_managed_daemon(&self) {
+        let stop_on_exit = self.config.read().unwrap().stop_bundled_daemon_on_exit;
+        if stop_on_exit {
+            self.managed_daemon.lock().unwrap().stop();
+        }
+    }
 }
 
 pub fn spawn_backend(
@@ -392,8 +409,12 @@ pub fn spawn_backend(
     tray_state: Arc<TrayState>,
 ) -> BackendHandle {
     let initial_cfg = config.read().unwrap().clone();
+    let managed_daemon = Arc::new(Mutex::new(ManagedDaemon::new()));
     let snapshot = Arc::new(RwLock::new(BackendSnapshot {
         ipn_state: "NoState".to_string(),
+        managed_daemon_log_path: ManagedDaemon::default_log_path()
+            .to_string_lossy()
+            .to_string(),
         ..Default::default()
     }));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -401,6 +422,7 @@ pub fn spawn_backend(
     let snap_bg = snapshot.clone();
     let cfg_bg = config.clone();
     let tray_bg = tray_state.clone();
+    let md_bg = managed_daemon.clone();
     std::thread::Builder::new()
         .name("ts-backend".into())
         .spawn(move || {
@@ -414,6 +436,7 @@ pub fn spawn_backend(
                 snap_bg,
                 cfg_bg,
                 tray_bg,
+                md_bg,
                 cmd_rx,
                 initial_cfg.socket_override,
                 initial_cfg.taildrop_auto_receive,
@@ -426,6 +449,7 @@ pub fn spawn_backend(
         snapshot,
         config,
         tray_state,
+        managed_daemon,
         cmd_tx,
     }
 }
@@ -475,6 +499,18 @@ fn set_toast(
     emit_and_sync(app, snap, cfg, tray_state);
 }
 
+fn sync_managed_status(snap: &Arc<RwLock<BackendSnapshot>>, md: &Arc<Mutex<ManagedDaemon>>) {
+    let (running, pid) = {
+        let mut guard = md.lock().unwrap();
+        let r = guard.is_running();
+        let p = guard.pid;
+        (r, p)
+    };
+    let mut s = snap.write().unwrap();
+    s.managed_daemon_running = running;
+    s.managed_daemon_pid = pid;
+}
+
 fn spawn_daemon_info_refresh(
     app: AppHandle,
     snap: Arc<RwLock<BackendSnapshot>>,
@@ -483,11 +519,18 @@ fn spawn_daemon_info_refresh(
 ) {
     tokio::task::spawn_blocking(move || {
         let procs = daemon::inspect_daemon_processes();
-        let cli = daemon::find_tailscale_cli(&procs);
+        let bundled = daemon::detect_bundled_tailscaled();
+        let bundled_path = bundled.as_ref().map(|b| b.path.as_path());
+        let cli = daemon::find_tailscale_cli(&procs, bundled_path);
         {
             let mut s = snap.write().unwrap();
             s.daemon_processes = procs;
-            s.tailscale_cli_path = cli.map(|p| p.to_string_lossy().to_string());
+            s.bundled_tailscaled_path = bundled
+                .as_ref()
+                .map(|b| b.path.to_string_lossy().to_string());
+            s.bundled_tailscaled_version = bundled.and_then(|b| b.version);
+            s.tailscale_cli_uses_be_cli = cli.as_ref().is_some_and(|c| c.use_be_cli_env);
+            s.tailscale_cli_path = cli.map(|c| c.path.to_string_lossy().to_string());
         }
         emit_and_sync(&app, &snap, &cfg, &tray_state);
     });
@@ -688,6 +731,7 @@ async fn backend_loop(
     snap: Arc<RwLock<BackendSnapshot>>,
     cfg: Arc<RwLock<AppConfig>>,
     tray_state: Arc<TrayState>,
+    managed_daemon: Arc<Mutex<ManagedDaemon>>,
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCommand>,
     mut socket_override: String,
     mut auto_receive: bool,
@@ -842,6 +886,13 @@ async fn backend_loop(
         }
     };
 
+    let initial_bundled = daemon::detect_bundled_tailscaled();
+    if let Some(ref info) = initial_bundled {
+        let mut s = snap.write().unwrap();
+        s.bundled_tailscaled_path = Some(info.path.to_string_lossy().to_string());
+        s.bundled_tailscaled_version = info.version.clone();
+    }
+
     if let Some((c, tx)) = connect_and_watch(
         &socket_override,
         &app,
@@ -854,6 +905,67 @@ async fn backend_loop(
         let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
         current_client = Some(c);
         watch_stop_tx = Some(tx);
+    } else if socket_override.trim().is_empty()
+        && cfg.read().unwrap().auto_start_bundled_daemon
+        && let Some(info) = initial_bundled.clone()
+    {
+        let app_cfg = cfg.read().unwrap().clone();
+        let start_res = managed_daemon.lock().unwrap().start(&info.path, &app_cfg);
+        match start_res {
+            Ok(pid) => {
+                sync_managed_status(&snap, &managed_daemon);
+                push_event(&snap, format!("Auto-started bundled tailscaled (PID {pid})"));
+                let managed_sock = managed_daemon.lock().unwrap().socket_path.clone();
+                let mut connected = false;
+                for _ in 0..24 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if !managed_daemon.lock().unwrap().is_running() {
+                        break;
+                    }
+                    let probe = if managed_sock.is_empty() { "" } else { managed_sock.as_str() };
+                    if let Some((c, tx)) = connect_and_watch(
+                        probe,
+                        &app,
+                        &snap,
+                        &cfg,
+                        &tray_state,
+                        &bus_err_tx,
+                        &refresh_req_tx,
+                    ) {
+                        let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
+                        current_client = Some(c);
+                        watch_stop_tx = Some(tx);
+                        connected = true;
+                        set_toast(
+                            &app,
+                            &snap,
+                            &cfg,
+                            &tray_state,
+                            ToastKind::Success,
+                            format!("Built-in tailscaled started (PID {pid})"),
+                        );
+                        break;
+                    }
+                }
+                sync_managed_status(&snap, &managed_daemon);
+                if !connected {
+                    let tail = managed_daemon.lock().unwrap().tail_log(8);
+                    let msg = if tail.is_empty() {
+                        "Built-in tailscaled failed to become ready".to_string()
+                    } else {
+                        format!("Built-in tailscaled error:\n{tail}")
+                    };
+                    snap.write().unwrap().last_error = Some(msg.clone());
+                    set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, msg);
+                }
+                spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
+            }
+            Err(e) => {
+                let msg = format!("Failed to start bundled tailscaled: {e}");
+                snap.write().unwrap().last_error = Some(msg.clone());
+                set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, msg);
+            }
+        }
     }
 
     let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -862,6 +974,7 @@ async fn backend_loop(
     loop {
         tokio::select! {
             _ = tick.tick() => {
+                sync_managed_status(&snap, &managed_daemon);
                 if let Some(c) = &current_client {
                     if let Err(e) = refresh_all(c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, false).await {
                         tracing::warn!("refresh_all failed: {e}");
@@ -910,10 +1023,114 @@ async fn backend_loop(
                         emit_and_sync(&app, &snap, &cfg, &tray_state);
                     }
                     BackendCommand::RefreshDaemonInfo => {
+                        sync_managed_status(&snap, &managed_daemon);
+                        spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
+                    }
+                    BackendCommand::StartBundledDaemon | BackendCommand::RestartBundledDaemon => {
+                        let is_restart = matches!(cmd, BackendCommand::RestartBundledDaemon);
+                        if is_restart {
+                            if let Some(tx) = watch_stop_tx.take() {
+                                let _ = tx.send(true);
+                            }
+                            if let Some(tx) = logtap_stop_tx.take() {
+                                let _ = tx.send(true);
+                            }
+                            current_client = None;
+                            managed_daemon.lock().unwrap().stop();
+                            sync_managed_status(&snap, &managed_daemon);
+                        }
+                        let Some(info) = daemon::detect_bundled_tailscaled() else {
+                            set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, "Bundled tailscaled binary not found".into());
+                            continue;
+                        };
+                        let app_cfg = cfg.read().unwrap().clone();
+                        let start_res = managed_daemon.lock().unwrap().start(&info.path, &app_cfg);
+                        match start_res {
+                            Ok(pid) => {
+                                sync_managed_status(&snap, &managed_daemon);
+                                let managed_sock = managed_daemon.lock().unwrap().socket_path.clone();
+                                let mut connected = false;
+                                for _ in 0..24 {
+                                    tokio::time::sleep(Duration::from_millis(250)).await;
+                                    if !managed_daemon.lock().unwrap().is_running() {
+                                        break;
+                                    }
+                                    let probe = if !socket_override.trim().is_empty() {
+                                        socket_override.as_str()
+                                    } else {
+                                        managed_sock.as_str()
+                                    };
+                                    if let Some((c, tx)) = connect_and_watch(
+                                        probe,
+                                        &app,
+                                        &snap,
+                                        &cfg,
+                                        &tray_state,
+                                        &bus_err_tx,
+                                        &refresh_req_tx,
+                                    ) {
+                                        let _ = refresh_all(&c, &app, &snap, &cfg, &tray_state, auto_receive, &download_dir, true).await;
+                                        current_client = Some(c);
+                                        watch_stop_tx = Some(tx);
+                                        connected = true;
+                                        break;
+                                    }
+                                }
+                                sync_managed_status(&snap, &managed_daemon);
+                                if connected {
+                                    set_toast(
+                                        &app,
+                                        &snap,
+                                        &cfg,
+                                        &tray_state,
+                                        ToastKind::Success,
+                                        format!("Built-in tailscaled {} (PID {pid})", if is_restart { "restarted" } else { "started" }),
+                                    );
+                                } else {
+                                    let tail = managed_daemon.lock().unwrap().tail_log(8);
+                                    let msg = if tail.is_empty() {
+                                        "Built-in tailscaled failed to connect".into()
+                                    } else {
+                                        format!("Built-in tailscaled error:\n{tail}")
+                                    };
+                                    snap.write().unwrap().last_error = Some(msg.clone());
+                                    set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, msg);
+                                }
+                                spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
+                            }
+                            Err(e) => {
+                                set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Error, e.to_string());
+                            }
+                        }
+                    }
+                    BackendCommand::StopBundledDaemon => {
+                        let managed_sock = managed_daemon.lock().unwrap().socket_path.clone();
+                        let was_on_managed = {
+                            let s = snap.read().unwrap();
+                            s.pipe_path == managed_sock
+                        };
+                        managed_daemon.lock().unwrap().stop();
+                        sync_managed_status(&snap, &managed_daemon);
+                        if was_on_managed {
+                            if let Some(tx) = watch_stop_tx.take() {
+                                let _ = tx.send(true);
+                            }
+                            if let Some(tx) = logtap_stop_tx.take() {
+                                let _ = tx.send(true);
+                            }
+                            current_client = None;
+                            let mut s = snap.write().unwrap();
+                            s.connected_to_daemon = false;
+                            s.ipn_state = "NoState".to_string();
+                        }
+                        set_toast(&app, &snap, &cfg, &tray_state, ToastKind::Info, "Built-in tailscaled stopped".into());
                         spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
                     }
                     BackendCommand::RunNetcheck => {
-                        let cli = snap.read().unwrap().tailscale_cli_path.clone().map(PathBuf::from);
+                        let (cli_path, use_be_cli) = {
+                            let s = snap.read().unwrap();
+                            (s.tailscale_cli_path.clone(), s.tailscale_cli_uses_be_cli)
+                        };
                         let sock = if socket_override.trim().is_empty() {
                             let p = snap.read().unwrap().pipe_path.clone();
                             if p.is_empty() { None } else { Some(p) }
@@ -925,11 +1142,15 @@ async fn backend_loop(
                         let c_bg = cfg.clone();
                         let t_bg = tray_state.clone();
                         tokio::task::spawn_blocking(move || {
-                            let Some(cli_path) = cli else {
+                            let Some(path) = cli_path else {
                                 set_toast(&a_bg, &s_bg, &c_bg, &t_bg, ToastKind::Warning, "tailscale CLI not found".into());
                                 return;
                             };
-                            match daemon::run_netcheck(&cli_path, sock.as_deref()) {
+                            let cli = TailscaleCli {
+                                path: PathBuf::from(path),
+                                use_be_cli_env: use_be_cli,
+                            };
+                            match daemon::run_netcheck(&cli, sock.as_deref()) {
                                 Ok(out) => {
                                     s_bg.write().unwrap().last_netcheck = Some(out);
                                     emit_and_sync(&a_bg, &s_bg, &c_bg, &t_bg);

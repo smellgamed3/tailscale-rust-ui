@@ -8,10 +8,18 @@ Open-source cross-platform **Tauri v2** (Rust + React + TypeScript + Tailwind CS
 
 ---
 
+## All-in-One 集成架构（内置开源 `tailscaled` + `tailscale` CLI）
+
+从 `v0.4.0` 起，GitHub Releases 安装包已**直接编译并内嵌**最新开源版 `tailscale/tailscale`（`tailscaled` 守护进程 + `-tags=ts_include_cli` 单二进制集成 CLI）：
+- **零依赖开箱即用**：用户只需下载并安装一个安装包，无需单独安装官方 Tailscale 或 Homebrew。
+- **智能共存**：启动时优先自动连接系统中已有的 `tailscaled`（Windows 服务 / Dev 管道、macOS 官方 `sameuserproof` 或 Homebrew Unix Socket）；仅在未检测到运行中守护进程时自动启动内置 `tailscaled`（状态保存在应用配置目录 `tailscaled-state/`，日志在 `tailscaled.log`）。
+- **可控生命周期**：在「设置与进程」页可查看内置引擎版本与 PID、手动启停/重启、配置 `--tun` / `--socks5-server` / `--outbound-http-proxy-listen` / `--no-logs-no-support`、开关自动启动与退出时停止。
+- **自动集成 CLI**：未安装外部 `tailscale` CLI 时，自动以 `TS_BE_CLI=true <bundled tailscaled>` 调用 `netcheck`、`ssh` 等功能。
+
 ## 跨平台 LocalAPI 传输层（`crates/ts-localapi`）
 
 - **Windows**：自动探测受保护服务管道 `\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled` 与用户态 Dev 管道 `\\.\pipe\tailscale-<SID>`，显式使用 `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` 打开管道满足令牌校验。
-- **macOS**：自动发现官方客户端 `sameuserproof` loopback TCP + HTTP Basic Auth（支持独立版 `/Library/Tailscale/ipnport` 与 App Store Group Containers），并兼容开源 `tailscaled` Unix Domain Socket（`/var/run/tailscaled.socket`、`/tmp/tailscaled.sock`）。
+- **macOS**：自动发现官方客户端 `sameuserproof` loopback TCP + HTTP Basic Auth（独立版 `/Library/Tailscale/ipnport` 与 App Store Group Containers）、运行时进程 `--socket`（支持含空格路径）、Homebrew 与内置引擎 Unix Domain Socket。
 - **手动覆写**：支持 `--socket` 参数或在设置页输入 Named Pipe、Unix Socket 或 `tcp://127.0.0.1:<port>`。
 
 ## 全量能力覆盖
@@ -32,16 +40,33 @@ Open-source cross-platform **Tauri v2** (Rust + React + TypeScript + Tailwind CS
 
 ## 下载发布版
 
-前往 GitHub [Releases](../../releases) 下载对应平台安装包：
+前往 GitHub [Releases](../../releases) 下载对应平台 **All-in-One** 安装包（已内置最新开源版 `tailscaled` + `tailscale` CLI）：
 - **Windows (x64)**：`.exe`（NSIS）/ `.msi`
-- **macOS (Apple Silicon `aarch64` & Intel `x86_64`)**：`.dmg`
+- **macOS (Apple Silicon `aarch64` & Intel `x86_64`)**：`.dmg` / `.app.tar.gz`
+
+> macOS 首次打开未公证的 `.app` 如遇 Gatekeeper 拦截，可在「隐私与安全性」中点击“仍要打开”，或执行 `xattr -cr "/Applications/Tailscale Rust UI.app"`。
 
 ## 本地开发与构建
 
 ```bash
 pnpm install
-pnpm tauri dev        # 开发模式
-pnpm tauri build      # 打包发布版
+pnpm tauri dev        # 纯 UI 开发模式（连接已有 tailscaled）
+pnpm build            # 仅构建前端
+```
+
+构建 **All-in-One**（包含源码编译开源 `tailscaled`）安装包：
+
+```powershell
+# Windows (需要 Go)
+.\scripts\build-tailscaled.ps1 -Version latest
+pnpm tauri build --config src-tauri/tauri.bundle.conf.json
+```
+
+```bash
+# macOS (需要 Go + Xcode Command Line Tools，支持双架构)
+./scripts/build-tailscaled.sh --version latest --target all
+pnpm tauri build --target aarch64-apple-darwin --config src-tauri/tauri.bundle.conf.json
+pnpm tauri build --target x86_64-apple-darwin --config src-tauri/tauri.bundle.conf.json
 ```
 
 ## 测试与检查

@@ -92,6 +92,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 if id == "show" {
                     show_main_window(app);
                 } else if id == "quit" {
+                    handle.shutdown_managed_daemon();
                     app.exit(0);
                 }
                 return;
@@ -147,6 +148,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = app.opener().open_url(url, None::<&str>);
                 }
                 TrayAction::Quit => {
+                    handle.shutdown_managed_daemon();
                     app.exit(0);
                 }
             }

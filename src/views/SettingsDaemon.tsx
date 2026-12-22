@@ -37,6 +37,9 @@ export function SettingsDaemon({
   const [confirmRemote, setConfirmRemote] = useState(false);
 
   const [launcher, setLauncher] = useState(config.daemon_launcher);
+  const [bTun, setBTun] = useState(config.bundled_tun_mode);
+  const [bSocks5, setBSocks5] = useState(config.bundled_socks5_addr);
+  const [bHttp, setBHttp] = useState(config.bundled_http_proxy_addr);
   const isWindows = navigator.userAgent.includes("Windows");
 
   useEffect(() => {
@@ -50,6 +53,12 @@ export function SettingsDaemon({
   useEffect(() => {
     setLauncher(config.daemon_launcher);
   }, [config.daemon_launcher]);
+
+  useEffect(() => {
+    setBTun(config.bundled_tun_mode);
+    setBSocks5(config.bundled_socks5_addr);
+    setBHttp(config.bundled_http_proxy_addr);
+  }, [config.bundled_tun_mode, config.bundled_socks5_addr, config.bundled_http_proxy_addr]);
 
   const prefsFingerprint = snap.prefs
     ? JSON.stringify([
@@ -167,6 +176,179 @@ export function SettingsDaemon({
             label={tr(lang, "开机自动启动", "Launch on login")}
           />
         </div>
+      </Card>
+
+      <Card className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <p className="text-sm font-semibold">
+              {tr(lang, "内置开源 Tailscale 引擎 (All-in-One)", "Built-in Open-Source Tailscale Engine")}
+            </p>
+            <Badge
+              tone={
+                snap.managed_daemon_running
+                  ? "success"
+                  : snap.bundled_tailscaled_path
+                    ? "accent"
+                    : "muted"
+              }
+            >
+              {snap.managed_daemon_running
+                ? `${tr(lang, "运行中", "Running")} · PID ${snap.managed_daemon_pid ?? "-"}`
+                : snap.bundled_tailscaled_path
+                  ? tr(lang, "已内置（未托管运行）", "Bundled (Idle)")
+                  : tr(lang, "未内置", "Not Bundled")}
+            </Badge>
+          </div>
+          {snap.managed_daemon_log_path && (
+            <Button
+              size="sm"
+              onClick={() => {
+                const dir = snap.managed_daemon_log_path.replace(/[/\\][^/\\]+$/, "");
+                api.openPath(dir);
+              }}
+            >
+              {tr(lang, "打开日志目录", "Open Logs")}
+            </Button>
+          )}
+        </div>
+
+        {snap.bundled_tailscaled_path ? (
+          <>
+            <div className="space-y-0.5 text-xs">
+              {snap.bundled_tailscaled_version && (
+                <p>
+                  <span className="text-[var(--muted)]">{tr(lang, "内置版本: ", "Version: ")}</span>
+                  <span className="font-mono-code font-semibold">{snap.bundled_tailscaled_version}</span>
+                </p>
+              )}
+              <p className="font-mono-code break-all text-[11px] text-[var(--muted)]">
+                {snap.bundled_tailscaled_path}
+              </p>
+              {snap.tailscale_cli_uses_be_cli && (
+                <p className="text-[11px] text-emerald-400">
+                  {tr(
+                    lang,
+                    "已启用单二进制集成 CLI (ts_include_cli / TS_BE_CLI=true)，无需额外安装 tailscale CLI。",
+                    "Built-in multicall CLI enabled (ts_include_cli / TS_BE_CLI=true).",
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-5">
+              <CheckRow
+                checked={config.auto_start_bundled_daemon}
+                onChange={(v) => onSaveConfig({ ...config, auto_start_bundled_daemon: v })}
+                label={tr(
+                  lang,
+                  "未检测到系统 tailscaled 时自动启动内置引擎",
+                  "Auto-start built-in engine if no external daemon found",
+                )}
+              />
+              <CheckRow
+                checked={config.stop_bundled_daemon_on_exit}
+                onChange={(v) => onSaveConfig({ ...config, stop_bundled_daemon_on_exit: v })}
+                label={tr(lang, "退出应用时停止内置引擎", "Stop built-in engine on quit")}
+              />
+              <CheckRow
+                checked={config.bundled_no_logs_no_support}
+                onChange={(v) => onSaveConfig({ ...config, bundled_no_logs_no_support: v })}
+                label="--no-logs-no-support"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-3 sm:grid-cols-[190px_1fr] sm:items-center">
+              <span className="text-xs text-[var(--muted)]">--tun</span>
+              <Input
+                value={bTun}
+                onChange={setBTun}
+                placeholder="userspace-networking"
+                className="w-60"
+              />
+              <span className="text-xs text-[var(--muted)]">--socks5-server</span>
+              <Input
+                value={bSocks5}
+                onChange={setBSocks5}
+                placeholder="127.0.0.1:1080"
+                className="w-52"
+              />
+              <span className="text-xs text-[var(--muted)]">--outbound-http-proxy-listen</span>
+              <Input
+                value={bHttp}
+                onChange={setBHttp}
+                placeholder="127.0.0.1:1081"
+                className="w-52"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {!snap.managed_daemon_running ? (
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    onSaveConfig({
+                      ...config,
+                      bundled_tun_mode: bTun.trim() || "userspace-networking",
+                      bundled_socks5_addr: bSocks5.trim(),
+                      bundled_http_proxy_addr: bHttp.trim(),
+                    });
+                    api.runCommand("start_bundled_daemon");
+                  }}
+                >
+                  {tr(lang, "启动内置引擎", "Start Built-in")}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      onSaveConfig({
+                        ...config,
+                        bundled_tun_mode: bTun.trim() || "userspace-networking",
+                        bundled_socks5_addr: bSocks5.trim(),
+                        bundled_http_proxy_addr: bHttp.trim(),
+                      });
+                      api.runCommand("restart_bundled_daemon");
+                    }}
+                  >
+                    {tr(lang, "保存并重启内置引擎", "Save & Restart")}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => api.runCommand("stop_bundled_daemon")}
+                  >
+                    {tr(lang, "停止内置引擎", "Stop Built-in")}
+                  </Button>
+                </>
+              )}
+              <Button
+                onClick={() => {
+                  onSaveConfig({
+                    ...config,
+                    bundled_tun_mode: bTun.trim() || "userspace-networking",
+                    bundled_socks5_addr: bSocks5.trim(),
+                    bundled_http_proxy_addr: bHttp.trim(),
+                  });
+                  api.runCommand("notify_toast", {
+                    kind: "success",
+                    text: tr(lang, "已保存内置引擎配置", "Built-in engine settings saved"),
+                  });
+                }}
+              >
+                {tr(lang, "仅保存配置", "Save Config")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-[var(--muted)]">
+            {tr(
+              lang,
+              "当前构建未内嵌 tailscaled（开发/纯 UI 模式）。GitHub Release 安装包已默认集成最新开源版 tailscaled 与 tailscale CLI。",
+              "No bundled tailscaled in this build (dev/UI-only mode). Official Release installers bundle open-source tailscaled + CLI.",
+            )}
+          </p>
+        )}
       </Card>
 
       <Card className="space-y-3">

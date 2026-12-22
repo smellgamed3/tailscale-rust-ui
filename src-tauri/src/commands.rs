@@ -97,7 +97,10 @@ pub fn open_admin_console(app: AppHandle, handle: State<'_, BackendHandle>) -> R
 #[tauri::command]
 pub fn launch_ssh(handle: State<'_, BackendHandle>, target: String) -> Result<(), String> {
     let snap = handle.read();
-    let cli = snap.tailscale_cli_path.as_deref().map(std::path::Path::new);
+    let cli = snap.tailscale_cli_path.as_deref().map(|p| daemon::TailscaleCli {
+        path: std::path::PathBuf::from(p),
+        use_be_cli_env: snap.tailscale_cli_uses_be_cli,
+    });
     let cfg_sock = handle.config.read().unwrap().socket_override.clone();
     let sock = if !cfg_sock.is_empty() {
         Some(cfg_sock)
@@ -106,7 +109,7 @@ pub fn launch_ssh(handle: State<'_, BackendHandle>, target: String) -> Result<()
     } else {
         None
     };
-    daemon::launch_ssh(cli, sock.as_deref(), &target).map_err(|e| e.to_string())
+    daemon::launch_ssh(cli.as_ref(), sock.as_deref(), &target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

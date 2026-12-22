@@ -492,6 +492,7 @@ pub fn discover_endpoints(explicit: Option<&str>) -> Vec<EndpointCandidate> {
             for rel in [
                 "Library/Application Support/tailscale/tailscaled.sock",
                 "Library/Application Support/Tailscale/tailscaled.sock",
+                "Library/Application Support/tailscale-rust-ui/tailscaled-state/tailscaled.sock",
             ] {
                 let sock = format!("{home}/{rel}");
                 let avail = probe_unix_socket(&sock);
@@ -516,6 +517,24 @@ pub fn discover_endpoints(explicit: Option<&str>) -> Vec<EndpointCandidate> {
                 endpoint: Some(Endpoint::UnixSocket {
                     path: sock.to_string(),
                 }),
+            });
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("HOME").ok().map(|h| format!("{h}/.config")));
+        if let Some(cfg_root) = base {
+            let sock = format!("{cfg_root}/tailscale-rust-ui/tailscaled-state/tailscaled.sock");
+            let avail = probe_unix_socket(&sock);
+            push(EndpointCandidate {
+                path: sock.clone(),
+                kind: EndpointKind::UnixSocket,
+                available: avail,
+                endpoint: Some(Endpoint::UnixSocket { path: sock }),
             });
         }
     }

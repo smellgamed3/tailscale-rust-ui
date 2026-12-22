@@ -72,14 +72,19 @@ pub fn run(initial_config: AppConfig, start_minimized: bool) {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, _event| {
+        .run(|app_handle, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = _event
+            } = event
             {
-                show_main_window(_app_handle);
+                show_main_window(app_handle);
+            }
+            if let tauri::RunEvent::Exit = event
+                && let Some(handle) = app_handle.try_state::<crate::backend::BackendHandle>()
+            {
+                handle.shutdown_managed_daemon();
             }
         });
 }

@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tailscale_version:
+        description: "Open-source tailscale/tailscale release tag (or 'latest')"
+        required: false
+        default: "v1.106.7"
 
 permissions:
   contents: write
@@ -16,12 +21,12 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ""
+            os_kind: windows
           - platform: macos-latest
-            args: --target aarch64-apple-darwin
-          - platform: macos-latest
-            args: --target x86_64-apple-darwin
+            os_kind: macos
     runs-on: ${{ matrix.platform }}
+    env:
+      TAILSCALE_VERSION: ${{ inputs.tailscale_version || 'v1.106.7' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -37,21 +42,76 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.os_kind == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
+
+      - name: Clone open-source tailscale
+        shell: bash
+        run: |
+          VER="$TAILSCALE_VERSION"
+          if [[ "$VER" == "latest" ]]; then
+            VER="$(curl -fsSL https://api.github.com/repos/tailscale/tailscale/releases/latest | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+          fi
+          echo "RESOLVED_TAILSCALE_VERSION=$VER" >> "$GITHUB_ENV"
+          git clone --depth 1 --branch "$VER" https://github.com/tailscale/tailscale.git _tailscale-src
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: _tailscale-src/go.mod
+          cache: true
+          cache-dependency-path: _tailscale-src/go.sum
+
+      - name: Build bundled tailscaled (Windows)
+        if: matrix.os_kind == 'windows'
+        shell: pwsh
+        run: ./scripts/build-tailscaled.ps1 -Version $env:RESOLVED_TAILSCALE_VERSION -SrcDir _tailscale-src
+
+      - name: Build bundled tailscaled (macOS arm64 + x64)
+        if: matrix.os_kind == 'macos'
+        shell: bash
+        run: |
+          chmod +x scripts/build-tailscaled.sh
+          ./scripts/build-tailscaled.sh --version "$RESOLVED_TAILSCALE_VERSION" --target all --src-dir _tailscale-src
 
       - name: Install frontend dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Build and publish Tauri release
+      - name: Build and publish All-in-One Tauri release (Windows x64)
+        if: matrix.os_kind == 'windows'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: "Tailscale Rust UI v__VERSION__"
-          releaseBody: "Cross-platform Tauri v2 release for Windows (x64) and macOS (Apple Silicon & Intel). Download the installer for your platform below."
+          releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
+          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          args: --config src-tauri/tauri.bundle.conf.json
+
+      - name: Build and publish All-in-One Tauri release (macOS Apple Silicon)
+        if: matrix.os_kind == 'macos'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
+          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
+          releaseDraft: false
+          prerelease: false
+          args: --target aarch64-apple-darwin --config src-tauri/tauri.bundle.conf.json
+
+      - name: Build and publish All-in-One Tauri release (macOS Intel x64)
+        if: matrix.os_kind == 'macos'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
+          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
+          releaseDraft: false
+          prerelease: false
+          args: --target x86_64-apple-darwin --config src-tauri/tauri.bundle.conf.json

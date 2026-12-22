@@ -58,6 +58,12 @@ export interface AppConfig {
   taildrop_auto_receive: boolean;
   admin_console_urls: Record<string, string>;
   saved_headscale_urls: string[];
+  auto_start_bundled_daemon: boolean;
+  stop_bundled_daemon_on_exit: boolean;
+  bundled_tun_mode: string;
+  bundled_socks5_addr: string;
+  bundled_http_proxy_addr: string;
+  bundled_no_logs_no_support: boolean;
   daemon_launcher: DaemonLauncherConfig;
 }
 
@@ -271,6 +277,12 @@ export interface BackendSnapshot {
 
   daemon_processes: DaemonProcessInfo[];
   tailscale_cli_path?: string | null;
+  tailscale_cli_uses_be_cli?: boolean;
+  bundled_tailscaled_path?: string | null;
+  bundled_tailscaled_version?: string | null;
+  managed_daemon_running: boolean;
+  managed_daemon_pid?: number | null;
+  managed_daemon_log_path: string;
 
   ipn_state: string;
   status?: Status | null;

@@ -124,8 +124,19 @@ export function Overview({
               {snap.last_error}
             </p>
           )}
-          <div className="mt-3 flex gap-2">
-            <Button variant="primary" onClick={() => api.runCommand("refresh_all")}>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {snap.bundled_tailscaled_path && !snap.managed_daemon_running && (
+              <Button
+                variant="primary"
+                onClick={() => api.runCommand("start_bundled_daemon")}
+              >
+                {tr(lang, "启动内置 tailscaled", "Start Built-in tailscaled")}
+              </Button>
+            )}
+            <Button
+              variant={snap.bundled_tailscaled_path && !snap.managed_daemon_running ? "default" : "primary"}
+              onClick={() => api.runCommand("refresh_all")}
+            >
               {tr(lang, "重试连接", "Retry")}
             </Button>
             <Button onClick={() => onNavigate("settings")}>
@@ -140,6 +151,9 @@ export function Overview({
               <div>
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <Badge tone={stateTone}>{stateLabel(lang, snap.ipn_state)}</Badge>
+                  {snap.managed_daemon_running && (
+                    <Badge tone="success">{tr(lang, "内置引擎", "Built-in")}</Badge>
+                  )}
                   {isCustom && <Badge tone="accent">Headscale</Badge>}
                   {st && !st.TUN && <Badge tone="warning">Userspace</Badge>}
                   {snap.prefs?.ShieldsUp && <Badge tone="warning">Shields Up</Badge>}

@@ -71,6 +71,12 @@ pub struct AppConfig {
     pub taildrop_auto_receive: bool,
     pub admin_console_urls: HashMap<String, String>,
     pub saved_headscale_urls: Vec<String>,
+    pub auto_start_bundled_daemon: bool,
+    pub stop_bundled_daemon_on_exit: bool,
+    pub bundled_tun_mode: String,
+    pub bundled_socks5_addr: String,
+    pub bundled_http_proxy_addr: String,
+    pub bundled_no_logs_no_support: bool,
     pub daemon_launcher: DaemonLauncherConfig,
 }
 
@@ -92,6 +98,12 @@ impl Default for AppConfig {
             taildrop_auto_receive: false,
             admin_console_urls: HashMap::new(),
             saved_headscale_urls: Vec::new(),
+            auto_start_bundled_daemon: true,
+            stop_bundled_daemon_on_exit: true,
+            bundled_tun_mode: "userspace-networking".to_string(),
+            bundled_socks5_addr: String::new(),
+            bundled_http_proxy_addr: String::new(),
+            bundled_no_logs_no_support: true,
             daemon_launcher: DaemonLauncherConfig::default(),
         }
     }
