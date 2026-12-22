@@ -5,7 +5,8 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 #[cfg(unix)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -704,6 +705,152 @@ pub fn launch_ssh(
     }
 
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeadscaleProbeResult {
+    pub ok: bool,
+    pub normalized_url: String,
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+    pub noise_public_key: Option<String>,
+    pub message: String,
+}
+
+fn run_curl_probe(url: &str) -> Result<(u16, String), String> {
+    #[cfg(windows)]
+    let bin = "curl.exe";
+    #[cfg(not(windows))]
+    let bin = "curl";
+
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "-sS",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "8",
+        "-w",
+        "\n__STATUS__:%{http_code}",
+        url,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("curl launch failed: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    if let Some((body, tail)) = stdout.rsplit_once("\n__STATUS__:") {
+        let code = tail.trim().parse::<u16>().unwrap_or(0);
+        if code == 0 && !out.status.success() {
+            return Err(if stderr.is_empty() {
+                "Connection failed".to_string()
+            } else {
+                stderr
+            });
+        }
+        return Ok((code, body.trim().to_string()));
+    }
+    if !out.status.success() {
+        return Err(if stderr.is_empty() {
+            format!("curl exited with {}", out.status)
+        } else {
+            stderr
+        });
+    }
+    Err("Unexpected probe response".to_string())
+}
+
+pub fn probe_headscale_server(url: &str) -> HeadscaleProbeResult {
+    let normalized = AppConfig::normalize_control_url(url);
+    if normalized.is_empty() {
+        return HeadscaleProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            http_status: None,
+            latency_ms: 0,
+            noise_public_key: None,
+            message: "Control URL is empty".to_string(),
+        };
+    }
+
+    let start = Instant::now();
+    let key_url = format!("{normalized}/key?v=130");
+    match run_curl_probe(&key_url) {
+        Ok((200, body)) => {
+            let latency_ms = start.elapsed().as_millis() as u64;
+            let pk = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("publicKey")
+                        .and_then(|x| x.as_str())
+                        .map(ToString::to_string)
+                });
+            let ok = pk.is_some();
+            HeadscaleProbeResult {
+                ok,
+                normalized_url: normalized,
+                http_status: Some(200),
+                latency_ms,
+                noise_public_key: pk,
+                message: if ok {
+                    "Headscale / Control Server OK".to_string()
+                } else {
+                    "HTTP 200 returned without Tailscale Noise publicKey".to_string()
+                },
+            }
+        }
+        Ok((400, key_body)) => {
+            let health_url = format!("{normalized}/health");
+            match run_curl_probe(&health_url) {
+                Ok((200, _)) => HeadscaleProbeResult {
+                    ok: true,
+                    normalized_url: normalized,
+                    http_status: Some(200),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    noise_public_key: None,
+                    message: "Server reachable (/health OK)".to_string(),
+                },
+                Ok((code, _)) => HeadscaleProbeResult {
+                    ok: false,
+                    normalized_url: normalized,
+                    http_status: Some(code),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    noise_public_key: None,
+                    message: format!("HTTP 400 ({key_body}); /health -> HTTP {code}"),
+                },
+                Err(e) => HeadscaleProbeResult {
+                    ok: false,
+                    normalized_url: normalized,
+                    http_status: Some(400),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    noise_public_key: None,
+                    message: format!("HTTP 400 ({key_body}); /health failed: {e}"),
+                },
+            }
+        }
+        Ok((code, body)) => HeadscaleProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            http_status: Some(code),
+            latency_ms: start.elapsed().as_millis() as u64,
+            noise_public_key: None,
+            message: if body.is_empty() {
+                format!("HTTP {code}")
+            } else {
+                format!("HTTP {code}: {}", body.chars().take(120).collect::<String>())
+            },
+        },
+        Err(e) => HeadscaleProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            http_status: None,
+            latency_ms: start.elapsed().as_millis() as u64,
+            noise_public_key: None,
+            message: e,
+        },
+    }
 }
 
 pub fn launch_rdp(target: &str) -> anyhow::Result<()> {

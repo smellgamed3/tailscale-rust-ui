@@ -69,6 +69,7 @@ pub fn run(initial_config: AppConfig, start_minimized: bool) {
             commands::launch_daemon,
             commands::get_autostart,
             commands::set_autostart,
+            commands::probe_headscale_server,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

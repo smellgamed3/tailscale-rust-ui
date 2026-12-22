@@ -139,3 +139,18 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
         mgr.disable().map_err(|e| e.to_string())
     }
 }
+
+#[tauri::command]
+pub async fn probe_headscale_server(url: String) -> daemon::HeadscaleProbeResult {
+    let url_clone = url.clone();
+    tokio::task::spawn_blocking(move || daemon::probe_headscale_server(&url_clone))
+        .await
+        .unwrap_or_else(|e| daemon::HeadscaleProbeResult {
+            ok: false,
+            normalized_url: AppConfig::normalize_control_url(&url),
+            http_status: None,
+            latency_ms: 0,
+            noise_public_key: None,
+            message: format!("Probe task error: {e}"),
+        })
+}

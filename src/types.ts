@@ -48,6 +48,28 @@ export interface DaemonLauncherConfig {
   no_logs_no_support: boolean;
 }
 
+export interface HeadscaleServer {
+  id: string;
+  name: string;
+  control_url: string;
+  admin_console_url: string;
+  default_hostname: string;
+  default_tags: string[];
+  corp_dns: boolean;
+  route_all: boolean;
+  advertise_exit_node: boolean;
+  notes: string;
+}
+
+export interface HeadscaleProbeResult {
+  ok: boolean;
+  normalized_url: string;
+  http_status?: number | null;
+  latency_ms: number;
+  noise_public_key?: string | null;
+  message: string;
+}
+
 export interface AppConfig {
   lang: Lang;
   theme: ThemeMode;
@@ -58,6 +80,8 @@ export interface AppConfig {
   taildrop_auto_receive: boolean;
   admin_console_urls: Record<string, string>;
   saved_headscale_urls: string[];
+  headscale_servers: HeadscaleServer[];
+  auto_open_auth_url: boolean;
   auto_start_bundled_daemon: boolean;
   stop_bundled_daemon_on_exit: boolean;
   bundled_tun_mode: string;
@@ -400,6 +424,30 @@ export function subnetRoutes(prefs?: Prefs | null): string[] {
 export function isCustomControlUrl(url?: string | null): boolean {
   const u = (url ?? "").trim();
   return u.length > 0 && !u.includes("controlplane.tailscale.com");
+}
+
+export function normalizeControlUrl(url: string): string {
+  const trimmed = url.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function sameControlUrl(a?: string | null, b?: string | null): boolean {
+  const na = normalizeControlUrl(a ?? "").toLowerCase();
+  const nb = normalizeControlUrl(b ?? "").toLowerCase();
+  return !!na && na === nb;
+}
+
+export function serverDisplayHost(url: string): string {
+  const norm = normalizeControlUrl(url);
+  return norm.replace(/^https?:\/\//i, "").split("/")[0] || norm;
+}
+
+export function extractHeadscaleRegisterKey(url?: string | null): string | null {
+  if (!url) return null;
+  const match = url.match(/\/register\/([^/?#]+)/i);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
 }
 
 export function isMullvadPeer(p: PeerStatus): boolean {

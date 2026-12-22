@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppConfig, BackendSnapshot } from "./types";
+import type { AppConfig, BackendSnapshot, HeadscaleProbeResult } from "./types";
 
 export const api = {
   getSnapshot: () => invoke<BackendSnapshot>("get_snapshot"),
@@ -18,4 +18,6 @@ export const api = {
   launchDaemon: () => invoke<number>("launch_daemon"),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  probeHeadscaleServer: (url: string) =>
+    invoke<HeadscaleProbeResult>("probe_headscale_server", { url }),
 };

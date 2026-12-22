@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{mpsc, watch};
 use ts_localapi::{
     CertStatus, ClientVersion, DerpMap, DnsOsConfig, DnsResolver, DriveShare, EndpointCandidate,
@@ -809,6 +810,7 @@ async fn backend_loop(
                     let res = watch_client
                         .watch_ipn_bus(notify_opt::DEFAULT_GUI_MASK, stop_rx, |n| {
                             let mut trigger_refresh = false;
+                            let mut auto_open_url: Option<String> = None;
                             let mut log_parts = Vec::new();
                             {
                                 let mut s = watch_snap.write().unwrap();
@@ -830,8 +832,12 @@ async fn backend_loop(
                                 if let Some(url) = n.browse_to_url
                                     && !url.is_empty()
                                 {
+                                    let is_new = s.browse_to_url.as_deref() != Some(url.as_str());
                                     log_parts.push(format!("BrowseToURL={url}"));
-                                    s.browse_to_url = Some(url);
+                                    s.browse_to_url = Some(url.clone());
+                                    if is_new {
+                                        auto_open_url = Some(url);
+                                    }
                                 }
                                 if let Some(init_st) = n.initial_status {
                                     s.ipn_state = init_st.backend_state.clone();
@@ -854,6 +860,11 @@ async fn backend_loop(
                                 if n.suspended {
                                     log_parts.push("Suspended(auto-resuming)".into());
                                 }
+                            }
+                            if let Some(url) = auto_open_url
+                                && watch_cfg.read().unwrap().auto_open_auth_url
+                            {
+                                let _ = watch_app.opener().open_url(&url, None::<&str>);
                             }
                             if !log_parts.is_empty() {
                                 push_event(&watch_snap, log_parts.join(" | "));
@@ -1300,8 +1311,13 @@ async fn handle_daemon_cmd(
             report(r, Some("Interactive login requested"));
         }
         BackendCommand::HeadscaleConnect(req) => {
+            snap.write().unwrap().browse_to_url = None;
+            let has_existing_profile = {
+                let s = snap.read().unwrap();
+                !s.profiles.is_empty() || s.current_profile.is_some()
+            };
             let res: anyhow::Result<()> = async {
-                if req.create_new_profile {
+                if req.create_new_profile && has_existing_profile {
                     c.add_profile().await?;
                 }
                 let mut advertise_routes = Vec::new();
@@ -1309,8 +1325,12 @@ async fn handle_daemon_cmd(
                     advertise_routes.push("0.0.0.0/0".into());
                     advertise_routes.push("::/0".into());
                 }
-                let mut prefs = Prefs {
-                    control_url: req.control_url.trim().trim_end_matches('/').to_string(),
+                let mut control_url = AppConfig::normalize_control_url(&req.control_url);
+                if control_url.is_empty() {
+                    control_url = "https://controlplane.tailscale.com".to_string();
+                }
+                let prefs = Prefs {
+                    control_url,
                     want_running: true,
                     corp_dns: req.corp_dns,
                     route_all: req.route_all,
@@ -1320,9 +1340,6 @@ async fn handle_daemon_cmd(
                     advertise_routes,
                     ..Default::default()
                 };
-                if prefs.control_url.is_empty() {
-                    prefs.control_url = "https://controlplane.tailscale.com".to_string();
-                }
                 let opts = StartOptions {
                     update_prefs: Some(prefs),
                     auth_key: req.auth_key.trim().to_string(),

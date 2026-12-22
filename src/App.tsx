@@ -12,8 +12,15 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "./api";
+import { Button, Card } from "./components/ui";
 import { endpointKindLabel, tr } from "./i18n";
-import type { AppConfig, BackendSnapshot, TabId, ToastMessage } from "./types";
+import {
+  type AppConfig,
+  type BackendSnapshot,
+  type TabId,
+  type ToastMessage,
+  extractHeadscaleRegisterKey,
+} from "./types";
 import { Accounts } from "./views/Accounts";
 import { Devices } from "./views/Devices";
 import { Diagnostics } from "./views/Diagnostics";
@@ -56,6 +63,8 @@ const DEFAULT_CONFIG: AppConfig = {
   taildrop_auto_receive: false,
   admin_console_urls: {},
   saved_headscale_urls: [],
+  headscale_servers: [],
+  auto_open_auth_url: true,
   auto_start_bundled_daemon: true,
   stop_bundled_daemon_on_exit: true,
   bundled_tun_mode: "userspace-networking",
@@ -166,16 +175,17 @@ export default function App() {
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: "overview", label: tr(lang, "概览", "Overview"), icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: "accounts", label: tr(lang, "Headscale / 账号", "Headscale / Accounts"), icon: <Users className="h-4 w-4" /> },
     { id: "devices", label: tr(lang, "网络设备", "Devices"), icon: <Network className="h-4 w-4" /> },
     { id: "exit_nodes", label: tr(lang, "出口节点", "Exit Nodes"), icon: <Globe className="h-4 w-4" /> },
     { id: "serve", label: tr(lang, "服务与转发", "Serve / Funnel"), icon: <Server className="h-4 w-4" /> },
     { id: "files", label: tr(lang, "文件与共享", "Files & Drive"), icon: <FolderUp className="h-4 w-4" /> },
-    { id: "accounts", label: tr(lang, "账号 / Headscale", "Accounts / HS"), icon: <Users className="h-4 w-4" /> },
     { id: "settings", label: tr(lang, "设置与进程", "Settings & Daemon"), icon: <Settings className="h-4 w-4" /> },
     { id: "diagnostics", label: tr(lang, "诊断与工具", "Diagnostics"), icon: <Activity className="h-4 w-4" /> },
   ];
 
   const versionShort = snap.status?.Version?.split("-")[0] || "-";
+  const registerKey = extractHeadscaleRegisterKey(snap.browse_to_url);
 
   return (
     <div className="flex h-screen overflow-hidden bg-[var(--bg)] text-[var(--text)]">
@@ -214,12 +224,57 @@ export default function App() {
       </aside>
 
       <main className="relative flex-1 overflow-y-auto p-6">
+        {snap.browse_to_url && (
+          <Card className="mb-4 border-amber-500/60 bg-amber-500/10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-amber-400">
+                  {registerKey
+                    ? tr(lang, "等待 Headscale 设备注册 / 授权", "Waiting for Headscale Device Registration")
+                    : tr(lang, "需要完成浏览器认证", "Browser authentication required")}
+                </p>
+                <p className="font-mono-code mt-1 break-all text-xs text-[var(--muted)]">
+                  {snap.browse_to_url}
+                </p>
+                {registerKey && (
+                  <p className="font-mono-code mt-1 text-[11px] text-amber-300/90">
+                    headscale nodes register --user &lt;USER&gt; --key {registerKey}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="primary" size="sm" onClick={() => api.openUrl(snap.browse_to_url!)}>
+                  {tr(lang, "打开浏览器", "Open Browser")}
+                </Button>
+                <Button size="sm" onClick={() => api.copyText(snap.browse_to_url!)}>
+                  {tr(lang, "复制链接", "Copy URL")}
+                </Button>
+                {registerKey && (
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      api.copyText(`headscale nodes register --user <USER> --key ${registerKey}`)
+                    }
+                  >
+                    {tr(lang, "复制注册命令", "Copy Register Cmd")}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => api.runCommand("clear_browse_url")}>
+                  {tr(lang, "关闭", "Dismiss")}
+                </Button>
+              </div>
+            </div>
+          </Card>
+        )}
+
         {tab === "overview" && (
           <Overview
             snap={snap}
+            config={config}
             lang={lang}
             onNavigate={setTab}
             onSelectPeer={setSelectedPeerId}
+            onSaveConfig={handleSaveConfig}
           />
         )}
         {tab === "devices" && (
