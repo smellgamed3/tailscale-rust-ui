@@ -118,3 +118,48 @@ test("throws when a required platform signature is missing or empty", () => {
     fs.rmSync(sigsDir, { recursive: true, force: true });
   }
 });
+
+test("normalizes draft untagged download URLs to the release tag", () => {
+  const sigsDir = makeTempSigs({
+    "windows-x86_64-nsis.sig": "sig-win-nsis",
+    "windows-x86_64-msi.sig": "sig-win-msi",
+    "darwin-aarch64.sig": "sig-mac-arm",
+    "darwin-x86_64.sig": "sig-mac-x64",
+  });
+  const draftAssets = [
+    {
+      name: "Tailscale.Rust.UI_0.5.0_x64-setup.exe",
+      browser_download_url:
+        "https://github.com/smellgamed3/tailscale-rust-ui/releases/download/untagged-abd22f770f0a01af9669/Tailscale.Rust.UI_0.5.0_x64-setup.exe",
+    },
+    {
+      name: "Tailscale.Rust.UI_0.5.0_x64_en-US.msi",
+      browser_download_url:
+        "https://github.com/smellgamed3/tailscale-rust-ui/releases/download/untagged-abd22f770f0a01af9669/Tailscale.Rust.UI_0.5.0_x64_en-US.msi",
+    },
+    {
+      name: "Tailscale.Rust.UI_aarch64.app.tar.gz",
+      browser_download_url:
+        "https://github.com/smellgamed3/tailscale-rust-ui/releases/download/untagged-abd22f770f0a01af9669/Tailscale.Rust.UI_aarch64.app.tar.gz",
+    },
+    {
+      name: "Tailscale.Rust.UI_x64.app.tar.gz",
+      browser_download_url:
+        "https://github.com/smellgamed3/tailscale-rust-ui/releases/download/untagged-abd22f770f0a01af9669/Tailscale.Rust.UI_x64.app.tar.gz",
+    },
+  ];
+  try {
+    const manifest = buildLatestJson({
+      version: "0.5.0",
+      tag: "v0.5.0",
+      sigsDir,
+      assets: draftAssets,
+    });
+    for (const entry of Object.values(manifest.platforms)) {
+      assert.equal(entry.url.includes("untagged-"), false);
+      assert.ok(entry.url.includes("/releases/download/v0.5.0/"));
+    }
+  } finally {
+    fs.rmSync(sigsDir, { recursive: true, force: true });
+  }
+});

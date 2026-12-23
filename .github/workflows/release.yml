@@ -210,12 +210,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ needs.create-release.outputs.tag }}
           VERSION: ${{ needs.create-release.outputs.version }}
         run: |
           ls -la _all-sigs
           gh api "/repos/${{ github.repository }}/releases/$RELEASE_ID" > release.json
           node scripts/generate-latest-json.mjs \
             --version "$VERSION" \
+            --tag "$TAG" \
             --sigs-dir _all-sigs \
             --assets-json release.json \
             --out latest.json

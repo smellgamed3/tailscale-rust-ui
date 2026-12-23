@@ -37,27 +37,41 @@ function findAssetUrl(assets, predicate) {
   return match ? match.browser_download_url : null;
 }
 
-export function buildLatestJson({ version, sigsDir, assets, notes, pubDate }) {
+export function normalizeAssetUrl(url, tag) {
+  return url.replace(/\/releases\/download\/untagged-[^/]+\//, `/releases/download/${tag}/`);
+}
+
+export function buildLatestJson({ version, tag, sigsDir, assets, notes, pubDate }) {
   if (!version || typeof version !== "string" || !version.trim()) {
     throw new Error("Missing required --version");
   }
   const cleanVersion = version.trim().replace(/^v/, "");
+  const resolvedTag = (typeof tag === "string" && tag.trim()) ? tag.trim() : `v${cleanVersion}`;
   if (!Array.isArray(assets)) {
     throw new Error("assets must be an array");
   }
 
+  const findNormalizedUrl = (predicate) => {
+    const raw = findAssetUrl(assets, predicate);
+    if (!raw) return null;
+    const normalized = normalizeAssetUrl(raw, resolvedTag);
+    if (normalized.includes("/untagged-")) {
+      throw new Error(`Normalized URL still contains draft untagged segment: ${normalized}`);
+    }
+    return normalized;
+  };
+
   const winNsisSig = readSig(sigsDir, "windows-x86_64-nsis.sig");
-  const winNsisUrl = findAssetUrl(assets, (n) => n.endsWith("-setup.exe"));
+  const winNsisUrl = findNormalizedUrl((n) => n.endsWith("-setup.exe"));
 
   const winMsiSig = readSig(sigsDir, "windows-x86_64-msi.sig");
-  const winMsiUrl = findAssetUrl(assets, (n) => n.endsWith(".msi"));
+  const winMsiUrl = findNormalizedUrl((n) => n.endsWith(".msi"));
 
   const macArmSig = readSig(sigsDir, "darwin-aarch64.sig");
-  const macArmUrl = findAssetUrl(assets, (n) => n.endsWith("aarch64.app.tar.gz"));
+  const macArmUrl = findNormalizedUrl((n) => n.endsWith("aarch64.app.tar.gz"));
 
   const macX64Sig = readSig(sigsDir, "darwin-x86_64.sig");
-  const macX64Url = findAssetUrl(
-    assets,
+  const macX64Url = findNormalizedUrl(
     (n) => n.endsWith("x64.app.tar.gz") || n.endsWith("x86_64.app.tar.gz"),
   );
 
@@ -114,16 +128,18 @@ function main() {
 
   if (!version || !sigsDir || !assetsJsonPath || !outPath) {
     console.error(
-      "Usage: node scripts/generate-latest-json.mjs --version <ver> --sigs-dir <dir> --assets-json <file> --out <file> [--notes <text>] [--pub-date <iso>]",
+      "Usage: node scripts/generate-latest-json.mjs --version <ver> --sigs-dir <dir> --assets-json <file> --out <file> [--tag <tag>] [--notes <text>] [--pub-date <iso>]",
     );
     process.exit(1);
   }
 
   const releaseData = JSON.parse(fs.readFileSync(assetsJsonPath, "utf8"));
   const assets = Array.isArray(releaseData) ? releaseData : releaseData.assets;
+  const tag = args.tag ?? (typeof releaseData.tag_name === "string" ? releaseData.tag_name : undefined);
   const notes = args.notes ?? (typeof releaseData.body === "string" ? releaseData.body : "");
   const manifest = buildLatestJson({
     version,
+    tag,
     sigsDir,
     assets,
     notes,
