@@ -14,8 +14,42 @@ on:
 permissions:
   contents: write
 
+env:
+  RELEASE_BODY: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled. Signed updater artifacts and latest.json are published automatically for in-app auto-updates."
+
 jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.ensure.outputs.release_id }}
+      tag: ${{ steps.ensure.outputs.tag }}
+      version: ${{ steps.ensure.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure draft GitHub Release exists
+        id: ensure
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          TAG="v$VER"
+          RELEASE_ID="$(gh api "/repos/${{ github.repository }}/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+          if [[ -z "$RELEASE_ID" ]]; then
+            RELEASE_ID="$(gh api -X POST "/repos/${{ github.repository }}/releases" \
+              -f tag_name="$TAG" \
+              -f name="Tailscale Rust UI $TAG (All-in-One)" \
+              -f body="$RELEASE_BODY" \
+              -F draft=true \
+              -F prerelease=false \
+              --jq '.id')"
+          fi
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
   publish-tauri:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -77,41 +111,129 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Build and publish All-in-One Tauri release (Windows x64)
+      - name: Build and upload All-in-One Tauri release (Windows x64)
         if: matrix.os_kind == 'windows'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
-          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
-          releaseDraft: false
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: true
           prerelease: false
+          updaterJsonPreferNsis: true
           args: --config src-tauri/tauri.bundle.conf.json
 
-      - name: Build and publish All-in-One Tauri release (macOS Apple Silicon)
+      - name: Build and upload All-in-One Tauri release (macOS Apple Silicon)
         if: matrix.os_kind == 'macos'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
-          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
-          releaseDraft: false
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: true
           prerelease: false
           args: --target aarch64-apple-darwin --config src-tauri/tauri.bundle.conf.json
 
-      - name: Build and publish All-in-One Tauri release (macOS Intel x64)
+      - name: Build and upload All-in-One Tauri release (macOS Intel x64)
         if: matrix.os_kind == 'macos'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: "Tailscale Rust UI v__VERSION__ (All-in-One)"
-          releaseBody: "All-in-One Tauri v2 release bundling open-source Tailscale (tailscaled + multicall CLI via ts_include_cli) for Windows (x64) and macOS (Apple Silicon & Intel). Download and install a single package to use immediately—or connect automatically to any existing system/Homebrew tailscaled."
-          releaseDraft: false
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: true
           prerelease: false
           args: --target x86_64-apple-darwin --config src-tauri/tauri.bundle.conf.json
+
+      - name: Collect updater signatures (Windows)
+        if: matrix.os_kind == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path _updater-sigs | Out-Null
+          $nsisSig = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*-setup.exe.sig" | Select-Object -First 1
+          if (-not $nsisSig) { throw "Missing NSIS updater .sig file in target/release/bundle/nsis" }
+          Copy-Item $nsisSig.FullName "_updater-sigs/windows-x86_64-nsis.sig"
+          $msiSig = Get-ChildItem -Path "target/release/bundle/msi" -Filter "*.msi.sig" | Select-Object -First 1
+          if ($msiSig) {
+            Copy-Item $msiSig.FullName "_updater-sigs/windows-x86_64-msi.sig"
+          }
+          Get-ChildItem _updater-sigs
+
+      - name: Collect updater signatures (macOS)
+        if: matrix.os_kind == 'macos'
+        shell: bash
+        run: |
+          mkdir -p _updater-sigs
+          ARM_SIG="$(ls target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig | head -n1)"
+          X64_SIG="$(ls target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig | head -n1)"
+          cp "$ARM_SIG" _updater-sigs/darwin-aarch64.sig
+          cp "$X64_SIG" _updater-sigs/darwin-x86_64.sig
+          ls -la _updater-sigs
+
+      - name: Upload updater signature artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-sigs-${{ matrix.os_kind }}
+          path: _updater-sigs/
+          if-no-files-found: error
+
+  publish-release:
+    needs: [create-release, publish-tauri]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download all updater signatures
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-sigs-*
+          path: _all-sigs
+          merge-multiple: true
+
+      - name: Generate and upload deterministic latest.json, then publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          ls -la _all-sigs
+          gh api "/repos/${{ github.repository }}/releases/$RELEASE_ID" > release.json
+          node scripts/generate-latest-json.mjs \
+            --version "$VERSION" \
+            --sigs-dir _all-sigs \
+            --assets-json release.json \
+            --out latest.json
+          cat latest.json
+
+          EXISTING_ID="$(gh api "/repos/${{ github.repository }}/releases/$RELEASE_ID/assets" --jq '.[] | select(.name == "latest.json") | .id' | head -n1)"
+          if [[ -n "$EXISTING_ID" ]]; then
+            gh api -X DELETE "/repos/${{ github.repository }}/releases/assets/$EXISTING_ID"
+          fi
+
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            --data-binary @latest.json \
+            "https://uploads.github.com/repos/${{ github.repository }}/releases/$RELEASE_ID/assets?name=latest.json" > /dev/null
+
+          gh api -X PATCH "/repos/${{ github.repository }}/releases/$RELEASE_ID" \
+            -F draft=false \
+            -f make_latest=true > /dev/null
+          echo "Published release v$VERSION with deterministic latest.json"

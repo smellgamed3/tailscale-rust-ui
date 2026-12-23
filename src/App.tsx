@@ -20,6 +20,7 @@ import {
   type TabId,
   type ToastMessage,
   extractHeadscaleRegisterKey,
+  formatBytes,
 } from "./types";
 import { Accounts } from "./views/Accounts";
 import { Devices } from "./views/Devices";
@@ -51,6 +52,13 @@ const EMPTY_SNAPSHOT: BackendSnapshot = {
   transfers: [],
   ping_history: [],
   event_log: [],
+  app_version: "0.5.0",
+  app_update: {
+    current_version: "0.5.0",
+    phase: "idle",
+    downloaded_bytes: 0,
+    auto_apply_pending: false,
+  },
 };
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -71,6 +79,12 @@ const DEFAULT_CONFIG: AppConfig = {
   bundled_socks5_addr: "",
   bundled_http_proxy_addr: "",
   bundled_no_logs_no_support: true,
+  app_auto_check_updates: true,
+  app_auto_install_updates: true,
+  app_update_check_interval_hours: 4,
+  app_update_endpoint_override: "",
+  app_update_proxy: "",
+  app_update_skipped_version: "",
   daemon_launcher: {
     tailscaled_path: "",
     statedir: "",
@@ -215,15 +229,150 @@ export default function App() {
           })}
         </nav>
 
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--chip)] p-2.5 text-xs">
-          <p className="font-mono-code font-semibold">v{versionShort}</p>
+        <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--chip)] p-2.5 text-xs">
+          <div className="flex items-center justify-between gap-1.5">
+            <p className="font-mono-code font-semibold">App v{snap.app_version || "0.5.0"}</p>
+            {(snap.app_update.phase === "available" ||
+              snap.app_update.phase === "downloading" ||
+              snap.app_update.phase === "installing" ||
+              snap.app_update.phase === "restarting") && (
+              <button
+                type="button"
+                onClick={() => setTab("settings")}
+                className="cursor-pointer rounded-full border border-blue-500/40 bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-blue-400 transition hover:bg-blue-500/25"
+              >
+                {snap.app_update.phase === "downloading"
+                  ? `${snap.app_update.total_bytes ? Math.min(100, Math.round((snap.app_update.downloaded_bytes * 100) / snap.app_update.total_bytes)) : 0}%`
+                  : snap.app_update.phase === "installing" || snap.app_update.phase === "restarting"
+                    ? tr(lang, "更新中", "Updating")
+                    : `v${snap.app_update.latest_version ?? "new"}`}
+              </button>
+            )}
+          </div>
           <p className="text-[11px] text-[var(--muted)]">
-            {endpointKindLabel(lang, snap.pipe_kind)}
+            TS v{versionShort} · {endpointKindLabel(lang, snap.pipe_kind)}
           </p>
         </div>
       </aside>
 
       <main className="relative flex-1 overflow-y-auto p-6">
+        {(snap.app_update.phase === "available" ||
+          snap.app_update.phase === "downloading" ||
+          snap.app_update.phase === "installing" ||
+          snap.app_update.phase === "restarting") &&
+          (() => {
+            const u = snap.app_update;
+            const pct =
+              u.total_bytes && u.total_bytes > 0
+                ? Math.min(100, Math.round((u.downloaded_bytes * 100) / u.total_bytes))
+                : 0;
+            const notesSnippet = u.release_notes?.trim().split("\n")[0]?.slice(0, 140);
+            return (
+              <Card className="mb-4 border-blue-500/50 bg-blue-500/10">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-sm font-semibold text-blue-400">
+                      {u.phase === "available" &&
+                        tr(
+                          lang,
+                          `发现新版本：v${u.current_version} → v${u.latest_version ?? ""}`,
+                          `Update available: v${u.current_version} → v${u.latest_version ?? ""}`,
+                        )}
+                      {u.phase === "downloading" &&
+                        (u.countdown_secs != null
+                          ? tr(
+                              lang,
+                              `更新 v${u.latest_version ?? ""} 已下载完成，将在 ${u.countdown_secs} 秒后自动安装并重启`,
+                              `Update v${u.latest_version ?? ""} downloaded — installing & restarting in ${u.countdown_secs}s`,
+                            )
+                          : tr(
+                              lang,
+                              `正在下载更新 v${u.latest_version ?? ""}...`,
+                              `Downloading update v${u.latest_version ?? ""}...`,
+                            ))}
+                      {u.phase === "installing" &&
+                        tr(
+                          lang,
+                          `正在安装更新 v${u.latest_version ?? ""}，请稍候...`,
+                          `Installing update v${u.latest_version ?? ""}...`,
+                        )}
+                      {u.phase === "restarting" &&
+                        tr(
+                          lang,
+                          `正在重启至最新版本 v${u.latest_version ?? ""}...`,
+                          `Restarting into v${u.latest_version ?? ""}...`,
+                        )}
+                    </p>
+                    {notesSnippet && u.phase === "available" && (
+                      <p className="truncate text-xs text-[var(--muted)]">{notesSnippet}</p>
+                    )}
+                    {u.phase === "downloading" && (
+                      <div className="space-y-1 pt-0.5">
+                        <div className="h-1.5 w-full max-w-md overflow-hidden rounded-full bg-blue-950/60">
+                          <div
+                            className="h-full rounded-full bg-blue-500 transition-all duration-150"
+                            style={{ width: `${u.countdown_secs != null ? 100 : pct}%` }}
+                          />
+                        </div>
+                        <p className="font-mono-code text-[11px] text-[var(--muted)]">
+                          {formatBytes(u.downloaded_bytes)}
+                          {u.total_bytes ? ` / ${formatBytes(u.total_bytes)} (${pct}%)` : ""}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {u.phase === "available" && (
+                      <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => api.runCommand("install_app_update")}
+                        >
+                          {tr(lang, "立即更新并重启", "Update & Restart")}
+                        </Button>
+                        {u.latest_version && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              api.runCommand("skip_app_update_version", u.latest_version)
+                            }
+                          >
+                            {tr(lang, "忽略此版本", "Skip Version")}
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    {u.phase === "downloading" && (
+                      <>
+                        {u.countdown_secs != null && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() => api.runCommand("install_app_update")}
+                          >
+                            {tr(lang, "立即安装重启", "Install & Restart Now")}
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          onClick={() => api.runCommand("cancel_app_update")}
+                        >
+                          {u.countdown_secs != null
+                            ? tr(lang, "暂缓本次", "Later")
+                            : tr(lang, "取消", "Cancel")}
+                        </Button>
+                      </>
+                    )}
+                    <Button size="sm" variant="ghost" onClick={() => setTab("settings")}>
+                      {tr(lang, "更新设置", "Settings")}
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })()}
         {snap.browse_to_url && (
           <Card className="mb-4 border-amber-500/60 bg-amber-500/10">
             <div className="flex flex-wrap items-center justify-between gap-2">

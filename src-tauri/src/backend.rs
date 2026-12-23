@@ -198,6 +198,8 @@ pub struct BackendSnapshot {
     pub ping_history: Vec<PingHistoryEntry>,
     pub event_log: Vec<EventLogEntry>,
     pub toast: Option<ToastMessage>,
+    pub app_version: String,
+    pub app_update: crate::updater::AppUpdateStatus,
 }
 
 impl BackendSnapshot {
@@ -376,6 +378,15 @@ pub enum BackendCommand {
         kind: ToastKind,
         text: String,
     },
+    CheckAppUpdate {
+        #[serde(default)]
+        manual: bool,
+        #[serde(default)]
+        auto_install: bool,
+    },
+    InstallAppUpdate,
+    CancelAppUpdate,
+    SkipAppUpdateVersion(String),
 }
 
 #[derive(Clone)]
@@ -402,6 +413,10 @@ impl BackendHandle {
             self.managed_daemon.lock().unwrap().stop();
         }
     }
+
+    pub fn force_shutdown_managed_daemon(&self) {
+        self.managed_daemon.lock().unwrap().stop();
+    }
 }
 
 pub fn spawn_backend(
@@ -416,9 +431,12 @@ pub fn spawn_backend(
         managed_daemon_log_path: ManagedDaemon::default_log_path()
             .to_string_lossy()
             .to_string(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_update: crate::updater::AppUpdateStatus::initial(),
         ..Default::default()
     }));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let cmd_tx_bg = cmd_tx.clone();
 
     let snap_bg = snapshot.clone();
     let cfg_bg = config.clone();
@@ -438,6 +456,7 @@ pub fn spawn_backend(
                 cfg_bg,
                 tray_bg,
                 md_bg,
+                cmd_tx_bg,
                 cmd_rx,
                 initial_cfg.socket_override,
                 initial_cfg.taildrop_auto_receive,
@@ -455,7 +474,7 @@ pub fn spawn_backend(
     }
 }
 
-fn emit_and_sync(
+pub(crate) fn emit_and_sync(
     app: &AppHandle,
     snap: &Arc<RwLock<BackendSnapshot>>,
     cfg: &Arc<RwLock<AppConfig>>,
@@ -467,7 +486,7 @@ fn emit_and_sync(
     tray_state.sync(app, &snapshot, lang);
 }
 
-fn push_event(snap: &Arc<RwLock<BackendSnapshot>>, summary: String) {
+pub(crate) fn push_event(snap: &Arc<RwLock<BackendSnapshot>>, summary: String) {
     let mut s = snap.write().unwrap();
     s.event_log.push(EventLogEntry {
         timestamp: now_hms(),
@@ -479,7 +498,7 @@ fn push_event(snap: &Arc<RwLock<BackendSnapshot>>, summary: String) {
     }
 }
 
-fn set_toast(
+pub(crate) fn set_toast(
     app: &AppHandle,
     snap: &Arc<RwLock<BackendSnapshot>>,
     cfg: &Arc<RwLock<AppConfig>>,
@@ -733,6 +752,7 @@ async fn backend_loop(
     cfg: Arc<RwLock<AppConfig>>,
     tray_state: Arc<TrayState>,
     managed_daemon: Arc<Mutex<ManagedDaemon>>,
+    cmd_tx: mpsc::UnboundedSender<BackendCommand>,
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCommand>,
     mut socket_override: String,
     mut auto_receive: bool,
@@ -744,6 +764,15 @@ async fn backend_loop(
     let mut logtap_stop_tx: Option<watch::Sender<bool>> = None;
     let (bus_err_tx, mut bus_err_rx) = mpsc::unbounded_channel::<String>();
     let (refresh_req_tx, mut refresh_req_rx) = mpsc::unbounded_channel::<()>();
+
+    let updater_ctrl = crate::updater::spawn_updater_supervisor(
+        app.clone(),
+        snap.clone(),
+        cfg.clone(),
+        tray_state.clone(),
+        managed_daemon.clone(),
+        cmd_tx,
+    );
 
     spawn_daemon_info_refresh(app.clone(), snap.clone(), cfg.clone(), tray_state.clone());
 
@@ -1028,6 +1057,21 @@ async fn backend_loop(
                 match cmd {
                     BackendCommand::NotifyToast { kind, text } => {
                         set_toast(&app, &snap, &cfg, &tray_state, kind, text);
+                    }
+                    BackendCommand::CheckAppUpdate {
+                        manual,
+                        auto_install,
+                    } => {
+                        updater_ctrl.check(manual, auto_install);
+                    }
+                    BackendCommand::InstallAppUpdate => {
+                        updater_ctrl.install_now();
+                    }
+                    BackendCommand::CancelAppUpdate => {
+                        updater_ctrl.cancel();
+                    }
+                    BackendCommand::SkipAppUpdateVersion(ver) => {
+                        updater_ctrl.skip_version(ver);
                     }
                     BackendCommand::ClearBrowseUrl => {
                         snap.write().unwrap().browse_to_url = None;

@@ -63,6 +63,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_update_interval_hours() -> u32 {
+    4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HeadscaleServer {
@@ -118,6 +122,18 @@ pub struct AppConfig {
     pub bundled_socks5_addr: String,
     pub bundled_http_proxy_addr: String,
     pub bundled_no_logs_no_support: bool,
+    #[serde(default = "default_true")]
+    pub app_auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub app_auto_install_updates: bool,
+    #[serde(default = "default_update_interval_hours")]
+    pub app_update_check_interval_hours: u32,
+    #[serde(default)]
+    pub app_update_endpoint_override: String,
+    #[serde(default)]
+    pub app_update_proxy: String,
+    #[serde(default)]
+    pub app_update_skipped_version: String,
     pub daemon_launcher: DaemonLauncherConfig,
 }
 
@@ -147,6 +163,12 @@ impl Default for AppConfig {
             bundled_socks5_addr: String::new(),
             bundled_http_proxy_addr: String::new(),
             bundled_no_logs_no_support: true,
+            app_auto_check_updates: true,
+            app_auto_install_updates: true,
+            app_update_check_interval_hours: default_update_interval_hours(),
+            app_update_endpoint_override: String::new(),
+            app_update_proxy: String::new(),
+            app_update_skipped_version: String::new(),
             daemon_launcher: DaemonLauncherConfig::default(),
         }
     }
@@ -298,5 +320,16 @@ mod tests {
             cfg.resolve_admin_console_url("https://hs.local13.top:32123/"),
             "https://hs-ui.local13.top:32123/admin"
         );
+    }
+
+    #[test]
+    fn updater_config_defaults_on_legacy_json() {
+        let cfg: AppConfig = serde_json::from_str("{}").expect("deserialize empty config");
+        assert!(cfg.app_auto_check_updates);
+        assert!(cfg.app_auto_install_updates);
+        assert_eq!(cfg.app_update_check_interval_hours, 4);
+        assert_eq!(cfg.app_update_endpoint_override, "");
+        assert_eq!(cfg.app_update_proxy, "");
+        assert_eq!(cfg.app_update_skipped_version, "");
     }
 }

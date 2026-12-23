@@ -32,11 +32,17 @@ Open-source cross-platform **Tauri v2** (Rust + React + TypeScript + Tailwind CS
 | **服务与转发 (`Serve / Funnel`)** | 可视化管理 HTTP/HTTPS 代理、静态目录、文本、重定向与 TCP 转发（`ETag` / `If-Match` 安全写入）、Funnel 资格查询、Services、App Connector Routes、原始 JSON 编辑器 |
 | **文件与共享 (`Files & Drive`)** | **Taildrop**（原生窗口拖拽发送、实时进度条、兼容 userspace-networking、自动/手动接收）+ **Taildrive**（共享目录增删改重命名、WebDAV 地址复制、ACL 提示） |
 | **账号 / Headscale (`Accounts / HS`)** | 多 Profile 列表/新增/切换/删除、完整 `tailscale up` / Headscale 连接向导（`ControlURL` / `AuthKey` / `Hostname` / `Nickname` / `AdvertiseTags` / 宣告出口 / 自定义 Admin Console URL）、强制重认证、重载配置、断开控制面、加速密钥过期、Reset Auth、Logout |
-| **设置与进程 (`Settings & Daemon`)** | 语言（中文/English）/ 深浅主题 / 关闭藏托盘 / 开机自启（Tauri plugin）、端点探测与覆写、本机 `tailscaled` 进程检测与便携 Dev 启动器、完整 `tailscale set`（含 `AppConnector`、`Peer Relay`、`AutoUpdate Check/Apply`、`Web Client`、`SSH`、`Posture`、`NotepadURLs`、`RemoteConfig`） |
+| **设置与进程 (`Settings & Daemon`)** | 软件自动更新（检查/自动下载安装重启/间隔/镜像源/代理）、语言（中文/English）/ 深浅主题 / 关闭藏托盘 / 开机自启（Tauri plugin）、端点探测与覆写、本机 `tailscaled` 进程检测与便携 Dev 启动器、完整 `tailscale set`（含 `AppConnector`、`Peer Relay`、`AutoUpdate Check/Apply`、`Web Client`、`SSH`、`Posture`、`NotepadURLs`、`RemoteConfig`） |
 | **诊断与工具 (`Diagnostics`)** | **网络检测**（Ping DISCO/TSMP/ICMP+Size、WhoIs、Netcheck、Portmap、RouteCheck、DERP Map）· **DNS 与证书**（纯 Rust RFC 1035 `/dns-query` 解码、DNS/OS DNS、IP 转发、TLS Cert 导出 `.crt`/`.key`/`.pem`）· **安全与策略**（Tailnet Lock 状态/日志/签名、SysPolicy 查看/重载、包过滤规则）· **指标与日志**（Prometheus User/Debug Metrics、实时 **LogTap**、组件调试日志、BugReport、IPN Bus 事件日志） |
 | **系统托盘** | 6 态点阵图标、置顶收藏设备（`★`）、`auto:any` 自动出口、节点 IP 复制、Exit Node/Profile/偏好快捷切换、打开主界面与自定义控制台 |
 
 ---
+
+## 自动更新（`tauri-plugin-updater` + 签名校验）
+
+- **自动检测与升级**：Release 构建启动后 15 秒自动检查 GitHub Releases 的 `latest.json`，之后按设定间隔（默认 4 小时，可在「设置与进程」页切换 `1h / 4h / 12h / 24h`）后台检查。检测到新版后自动下载、显示进度与 5 秒可取消倒计时，并安全停止内置 `tailscaled` 后静默安装重启至最新版本。
+- **签名校验**：所有官方安装包均通过 minisign 私钥签名（GitHub Secret: `TAURI_SIGNING_PRIVATE_KEY`），客户端使用内嵌在 `src-tauri/tauri.conf.json` 的 `pubkey` 强制校验。
+- **自定义源与代理**：在「设置与进程 → 软件自动更新」中支持配置自定义更新源 URL（如加速镜像）与 HTTP/SOCKS 代理，也支持在系统托盘一键检查或更新。
 
 ## 下载发布版
 

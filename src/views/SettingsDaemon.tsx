@@ -8,6 +8,7 @@ import {
   type BackendSnapshot,
   type Lang,
   type ThemeMode,
+  formatBytes,
   subnetRoutes,
 } from "../types";
 
@@ -40,6 +41,8 @@ export function SettingsDaemon({
   const [bTun, setBTun] = useState(config.bundled_tun_mode);
   const [bSocks5, setBSocks5] = useState(config.bundled_socks5_addr);
   const [bHttp, setBHttp] = useState(config.bundled_http_proxy_addr);
+  const [updEndpoint, setUpdEndpoint] = useState(config.app_update_endpoint_override);
+  const [updProxy, setUpdProxy] = useState(config.app_update_proxy);
   const isWindows = navigator.userAgent.includes("Windows");
 
   useEffect(() => {
@@ -59,6 +62,11 @@ export function SettingsDaemon({
     setBSocks5(config.bundled_socks5_addr);
     setBHttp(config.bundled_http_proxy_addr);
   }, [config.bundled_tun_mode, config.bundled_socks5_addr, config.bundled_http_proxy_addr]);
+
+  useEffect(() => {
+    setUpdEndpoint(config.app_update_endpoint_override);
+    setUpdProxy(config.app_update_proxy);
+  }, [config.app_update_endpoint_override, config.app_update_proxy]);
 
   const prefsFingerprint = snap.prefs
     ? JSON.stringify([
@@ -176,6 +184,227 @@ export function SettingsDaemon({
             label={tr(lang, "开机自动启动", "Launch on login")}
           />
         </div>
+      </Card>
+
+      <Card className="space-y-3">
+        {(() => {
+          const u = snap.app_update;
+          const pct =
+            u.total_bytes && u.total_bytes > 0
+              ? Math.min(100, Math.round((u.downloaded_bytes * 100) / u.total_bytes))
+              : 0;
+          const phaseTone =
+            u.phase === "up_to_date"
+              ? "success"
+              : u.phase === "available" ||
+                  u.phase === "downloading" ||
+                  u.phase === "installing" ||
+                  u.phase === "restarting"
+                ? "accent"
+                : u.phase === "error"
+                  ? "danger"
+                  : "muted";
+          const phaseText = (() => {
+            switch (u.phase) {
+              case "checking":
+                return tr(lang, "正在检查...", "Checking...");
+              case "up_to_date":
+                return tr(lang, "已是最新", "Up to date");
+              case "available":
+                return tr(lang, `可更新 v${u.latest_version ?? ""}`, `Update v${u.latest_version ?? ""}`);
+              case "downloading":
+                return u.countdown_secs != null
+                  ? tr(lang, `${u.countdown_secs}s 后重启安装`, `Restarting in ${u.countdown_secs}s`)
+                  : `${tr(lang, "下载中", "Downloading")} ${pct}%`;
+              case "installing":
+                return tr(lang, "正在安装...", "Installing...");
+              case "restarting":
+                return tr(lang, "正在重启...", "Restarting...");
+              case "error":
+                return tr(lang, "检查/更新失败", "Error");
+              default:
+                return tr(lang, "未检查", "Idle");
+            }
+          })();
+          const busy =
+            u.phase === "checking" ||
+            u.phase === "downloading" ||
+            u.phase === "installing" ||
+            u.phase === "restarting";
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold">
+                    {tr(lang, "软件自动更新", "Software Auto-Update")}
+                  </p>
+                  <Badge tone="muted">v{snap.app_version || u.current_version || "0.5.0"}</Badge>
+                  <Badge tone={phaseTone}>{phaseText}</Badge>
+                </div>
+                {u.last_checked_at && (
+                  <span className="font-mono-code text-[11px] text-[var(--muted)]">
+                    {tr(lang, "上次检查: ", "Last checked: ")}
+                    {u.last_checked_at}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-5">
+                <CheckRow
+                  checked={config.app_auto_check_updates}
+                  onChange={(v) => onSaveConfig({ ...config, app_auto_check_updates: v })}
+                  label={tr(lang, "启动及后台自动检查新版本", "Automatically check for updates")}
+                />
+                <CheckRow
+                  checked={config.app_auto_install_updates}
+                  onChange={(v) => onSaveConfig({ ...config, app_auto_install_updates: v })}
+                  label={tr(
+                    lang,
+                    "检测到新版后自动下载、安装并重启",
+                    "Auto-download, install & restart on new release",
+                  )}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-[var(--muted)]">
+                  {tr(lang, "后台检查间隔:", "Check interval:")}
+                </span>
+                {[1, 4, 12, 24].map((h) => (
+                  <Button
+                    key={h}
+                    size="sm"
+                    variant={config.app_update_check_interval_hours === h ? "primary" : "default"}
+                    onClick={() => onSaveConfig({ ...config, app_update_check_interval_hours: h })}
+                  >
+                    {h}h
+                  </Button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-3 sm:grid-cols-[190px_1fr] sm:items-center">
+                <span className="text-xs text-[var(--muted)]">
+                  {tr(lang, "自定义更新源 URL (可选)", "Custom Endpoint URL (opt)")}
+                </span>
+                <Input
+                  value={updEndpoint}
+                  onChange={setUpdEndpoint}
+                  placeholder="https://github.com/.../releases/latest/download/latest.json"
+                  className="w-full max-w-lg"
+                />
+                <span className="text-xs text-[var(--muted)]">
+                  {tr(lang, "更新代理 (可选)", "Update Proxy (opt)")}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    value={updProxy}
+                    onChange={setUpdProxy}
+                    placeholder="http://127.0.0.1:7890"
+                    className="w-60"
+                  />
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      onSaveConfig({
+                        ...config,
+                        app_update_endpoint_override: updEndpoint.trim(),
+                        app_update_proxy: updProxy.trim(),
+                      });
+                      api.runCommand("notify_toast", {
+                        kind: "success",
+                        text: tr(lang, "已保存更新配置", "Updater settings saved"),
+                      });
+                    }}
+                  >
+                    {tr(lang, "保存更新设置", "Save")}
+                  </Button>
+                </div>
+              </div>
+
+              {config.app_update_skipped_version && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge tone="warning">
+                    {tr(lang, "已忽略版本: ", "Skipped: ")}v{config.app_update_skipped_version}
+                  </Badge>
+                  <Button
+                    size="sm"
+                    onClick={() => onSaveConfig({ ...config, app_update_skipped_version: "" })}
+                  >
+                    {tr(lang, "清除忽略", "Clear")}
+                  </Button>
+                </div>
+              )}
+
+              {u.phase === "downloading" && (
+                <div className="space-y-1">
+                  <div className="h-1.5 w-full max-w-md overflow-hidden rounded-full bg-[var(--chip)]">
+                    <div
+                      className="h-full rounded-full bg-blue-500 transition-all duration-150"
+                      style={{ width: `${u.countdown_secs != null ? 100 : pct}%` }}
+                    />
+                  </div>
+                  <p className="font-mono-code text-[11px] text-[var(--muted)]">
+                    {formatBytes(u.downloaded_bytes)}
+                    {u.total_bytes ? ` / ${formatBytes(u.total_bytes)} (${pct}%)` : ""}
+                  </p>
+                </div>
+              )}
+
+              {u.error && (
+                <p className="font-mono-code break-all text-xs text-rose-400">{u.error}</p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    api.runCommand("check_app_update", {
+                      manual: true,
+                      auto_install: false,
+                    })
+                  }
+                >
+                  {tr(lang, "立即检查更新", "Check for Updates")}
+                </Button>
+                {u.phase === "available" && u.latest_version && (
+                  <Button
+                    variant="primary"
+                    onClick={() => api.runCommand("install_app_update")}
+                  >
+                    {tr(
+                      lang,
+                      `下载并安装更新 v${u.latest_version}`,
+                      `Download & Install v${u.latest_version}`,
+                    )}
+                  </Button>
+                )}
+                {(u.phase === "downloading" || u.countdown_secs != null) && (
+                  <>
+                    {u.countdown_secs != null && (
+                      <Button
+                        variant="primary"
+                        onClick={() => api.runCommand("install_app_update")}
+                      >
+                        {tr(lang, "立即安装重启", "Install & Restart Now")}
+                      </Button>
+                    )}
+                    <Button onClick={() => api.runCommand("cancel_app_update")}>
+                      {tr(lang, "取消", "Cancel")}
+                    </Button>
+                  </>
+                )}
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    api.openUrl("https://github.com/smellgamed3/tailscale-rust-ui/releases")
+                  }
+                >
+                  GitHub Releases
+                </Button>
+              </div>
+            </>
+          );
+        })()}
       </Card>
 
       <Card className="space-y-3">

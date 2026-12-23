@@ -30,6 +30,8 @@ pub enum TrayAction {
     ToggleShieldsUp(bool),
     ToggleForceDaemon(bool),
     OpenAdminConsole,
+    CheckAppUpdate,
+    InstallAppUpdate,
     Quit,
 }
 
@@ -147,6 +149,15 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                         .resolve_admin_console_url(snap.current_control_url());
                     let _ = app.opener().open_url(url, None::<&str>);
                 }
+                TrayAction::CheckAppUpdate => {
+                    handle.send(BackendCommand::CheckAppUpdate {
+                        manual: true,
+                        auto_install: false,
+                    });
+                }
+                TrayAction::InstallAppUpdate => {
+                    handle.send(BackendCommand::InstallAppUpdate);
+                }
                 TrayAction::Quit => {
                     handle.shutdown_managed_daemon();
                     app.exit(0);
@@ -245,6 +256,15 @@ fn build_fingerprint(snap: &BackendSnapshot, lang: Lang) -> String {
     if let Some(cp) = &snap.current_profile {
         parts.push(cp.id.clone());
     }
+    parts.push(format!(
+        "upd:{:?}:{}:{}",
+        snap.app_update.phase,
+        snap.app_update.latest_version.as_deref().unwrap_or(""),
+        crate::updater::progress_bucket(
+            snap.app_update.downloaded_bytes,
+            snap.app_update.total_bytes
+        )
+    ));
     parts.join("|")
 }
 
@@ -493,6 +513,61 @@ fn build_menu(
     root = root.item(&open_admin);
 
     root = root.separator();
+
+    match snap.app_update.phase {
+        crate::updater::AppUpdatePhase::Available => {
+            let ver = snap.app_update.latest_version.as_deref().unwrap_or("new");
+            let lbl = match lang {
+                Lang::ZhCn => format!("⬆ 更新到 v{ver} 并重启"),
+                Lang::EnUs => format!("⬆ Update to v{ver} & Restart"),
+            };
+            let upd_item = MenuItemBuilder::with_id("app_update", lbl).build(app)?;
+            actions.insert("app_update".into(), TrayAction::InstallAppUpdate);
+            root = root.item(&upd_item);
+        }
+        crate::updater::AppUpdatePhase::Downloading => {
+            let pct = crate::updater::progress_bucket(
+                snap.app_update.downloaded_bytes,
+                snap.app_update.total_bytes,
+            );
+            let lbl = match lang {
+                Lang::ZhCn => format!("正在下载更新... ({pct}%)"),
+                Lang::EnUs => format!("Downloading update... ({pct}%)"),
+            };
+            let upd_item = MenuItemBuilder::with_id("app_update", lbl)
+                .enabled(false)
+                .build(app)?;
+            root = root.item(&upd_item);
+        }
+        crate::updater::AppUpdatePhase::Installing
+        | crate::updater::AppUpdatePhase::Restarting => {
+            let upd_item = MenuItemBuilder::with_id(
+                "app_update",
+                lang.pick("正在安装更新并重启...", "Installing update & restarting..."),
+            )
+            .enabled(false)
+            .build(app)?;
+            root = root.item(&upd_item);
+        }
+        crate::updater::AppUpdatePhase::Checking => {
+            let upd_item = MenuItemBuilder::with_id(
+                "app_update",
+                lang.pick("正在检查更新...", "Checking for updates..."),
+            )
+            .enabled(false)
+            .build(app)?;
+            root = root.item(&upd_item);
+        }
+        _ => {
+            let upd_item = MenuItemBuilder::with_id(
+                "app_update",
+                lang.pick("检查软件更新...", "Check for Updates..."),
+            )
+            .build(app)?;
+            actions.insert("app_update".into(), TrayAction::CheckAppUpdate);
+            root = root.item(&upd_item);
+        }
+    }
 
     let quit = MenuItemBuilder::with_id("quit", lang.pick("退出", "Quit")).build(app)?;
     actions.insert("quit".into(), TrayAction::Quit);

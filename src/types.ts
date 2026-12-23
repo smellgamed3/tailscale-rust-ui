@@ -88,7 +88,37 @@ export interface AppConfig {
   bundled_socks5_addr: string;
   bundled_http_proxy_addr: string;
   bundled_no_logs_no_support: boolean;
+  app_auto_check_updates: boolean;
+  app_auto_install_updates: boolean;
+  app_update_check_interval_hours: number;
+  app_update_endpoint_override: string;
+  app_update_proxy: string;
+  app_update_skipped_version: string;
   daemon_launcher: DaemonLauncherConfig;
+}
+
+export type AppUpdatePhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "restarting"
+  | "error";
+
+export interface AppUpdateStatus {
+  current_version: string;
+  phase: AppUpdatePhase;
+  latest_version?: string | null;
+  release_notes?: string | null;
+  release_date?: string | null;
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  countdown_secs?: number | null;
+  last_checked_at?: string | null;
+  error?: string | null;
+  auto_apply_pending: boolean;
 }
 
 export interface PeerLocation {
@@ -388,6 +418,8 @@ export interface BackendSnapshot {
   ping_history: PingHistoryEntry[];
   event_log: { timestamp: string; summary: string }[];
   toast?: ToastMessage | null;
+  app_version: string;
+  app_update: AppUpdateStatus;
 }
 
 export function peerDisplayName(p: PeerStatus): string {
